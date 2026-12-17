@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#10131b">
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<title>Pocket Mocap — Stage 4</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#10131b;color:#eef3fb;font:15px/1.45 system-ui,sans-serif}
+header{padding:16px;background:#202638;text-align:center}
+h1{font-size:19px;margin:0 0 4px}header p{margin:0;color:#b8c5d8}
+main{max-width:760px;margin:auto;padding:12px}
+.panel{background:#1a2130;border:1px solid #303b50;border-radius:12px;padding:12px;margin-bottom:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button,.filelabel,select{min-height:44px;padding:9px 13px;border-radius:8px;border:1px solid #42516b;background:#263249;color:#fff;font:inherit}
+button{cursor:pointer}button:disabled{opacity:.45;cursor:not-allowed}
+.filelabel{display:inline-flex;align-items:center;cursor:pointer}input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+#status{color:#9ee7b2;min-height:40px;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0}
+#view{height:min(62vh,600px);min-height:360px;background:#080b11;border-radius:10px;overflow:hidden}
+#view canvas{display:block;width:100%;height:100%}
+input[type=range]{width:100%;accent-color:#54b6ff}
+.small{color:#aebbd0;font-size:13px}
+#readout{font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<header><h1>Pocket Mocap — Stage 4</h1><p>Animated 3D human body · beige polo</p></header>
+<main>
+ <section class="panel">
+  <div class="row">
+   <label class="filelabel" for="file">Choose motion JSON</label>
+   <input id="file" type="file" accept=".json,application/json">
+   <button id="play" disabled>▶ Play</button>
+   <button id="restart" disabled>Restart</button>
+   <label class="small" style="display:flex;align-items:center;gap:6px"><input id="showSkeleton" type="checkbox"> Show skeleton</label>
+  <select id="speed" aria-label="Playback speed">
+    <option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option>
+   </select>
+  </div>
+  <div id="status">Choose the motion JSON exported by Pocket Mocap Stage 2.</div>
+  <p class="small" id="readout">No motion loaded.</p>
+  <input id="timeline" type="range" min="0" max="0" value="0" step="1" disabled>
+ </section>
+ <div id="view" aria-label="3D skeleton viewer"></div>
+ <section class="panel small">
+  Drag to rotate. Pinch or scroll to zoom. The body is procedurally fitted to the pose landmarks. Use “Show skeleton” to inspect landmark alignment.
+ </section>
+</main>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+
+const $=id=>document.getElementById(id);
+const status=$('status'),readout=$('readout'),view=$('view');
+const links=[[11,12],[11,13],[13,15],[15,17],[15,19],[15,21],[12,14],[14,16],[16,18],[16,20],[16,22],[11,23],[12,24],[23,24],[23,25],[25,27],[27,29],[27,31],[29,31],[24,26],[26,28],[28,30],[28,32],[30,32],[11,0],[12,0],[0,1],[1,2],[2,3],[0,4],[4,5],[5,6],[6,8],[3,7]];
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x080b11);
+const camera=new THREE.PerspectiveCamera(42,1,.01,100);camera.position.set(0,0,3);
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:false});
+renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));renderer.outputColorSpace=THREE.SRGBColorSpace;view.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff,0x445066,2));
+const key=new THREE.DirectionalLight(0xffffff,2);key.position.set(2,4,5);scene.add(key);
+const controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=true;
+const grid=new THREE.GridHelper(4,20,0x45536b,0x263044);grid.position.y=-.9;scene.add(grid);
+const jointMat=new THREE.MeshStandardMaterial({color:0x4fc3ff,emissive:0x06344d,roughness:.55});
+const boneMat=new THREE.MeshStandardMaterial({color:0xd8b58d,roughness:.7});
+// Procedural body materials: beige polo, warm skin, and dark trousers.
+const shirtMat=new THREE.MeshStandardMaterial({color:0xc9ad83,roughness:.88});
+const shirtShadeMat=new THREE.MeshStandardMaterial({color:0xb99b72,roughness:.9});
+const skinMat=new THREE.MeshStandardMaterial({color:0xc58f70,roughness:.82});
+const pantsMat=new THREE.MeshStandardMaterial({color:0x303b4c,roughness:.92});
+const shoeMat=new THREE.MeshStandardMaterial({color:0x171d27,roughness:.9});
+const joints=Array.from({length:33},()=>{const m=new THREE.Mesh(new THREE.SphereGeometry(.018,12,10),jointMat);scene.add(m);return m});
+const bones=links.map(()=>{const m=new THREE.Mesh(new THREE.CylinderGeometry(.009,.009,1,7),boneMat);scene.add(m);return m});
+// Body parts are individual meshes updated from MediaPipe pose joints each frame.
+const sphereGeo=new THREE.SphereGeometry(1,20,16);
+function makeEllipsoid(mat){const m=new THREE.Mesh(sphereGeo,mat);scene.add(m);return m}
+function makeSegment(mat,radTop,radBottom=radTop){const m=new THREE.Mesh(new THREE.CylinderGeometry(radTop,radBottom,1,14),mat);scene.add(m);return m}
+const body={
+ torso:makeEllipsoid(shirtMat), chest:makeEllipsoid(shirtShadeMat), neck:makeSegment(skinMat,.055,.065), head:makeEllipsoid(skinMat),
+ leftSleeve:makeSegment(shirtMat,.095,.11),rightSleeve:makeSegment(shirtMat,.095,.11),
+ leftForearm:makeSegment(skinMat,.055,.075),rightForearm:makeSegment(skinMat,.055,.075),
+ leftHand:makeEllipsoid(skinMat),rightHand:makeEllipsoid(skinMat),
+ leftThigh:makeSegment(pantsMat,.105,.14),rightThigh:makeSegment(pantsMat,.105,.14),
+ leftShin:makeSegment(pantsMat,.065,.09),rightShin:makeSegment(pantsMat,.065,.09),
+ leftFoot:makeEllipsoid(shoeMat),rightFoot:makeEllipsoid(shoeMat)
+};
+const bodyMeshes=Object.values(body);bodyMeshes.forEach(m=>m.visible=false);
+function mid(a,b){return a&&b?a.clone().add(b).multiplyScalar(.5):null}
+function segment(mesh,a,b,rScale=1){if(!a||!b){mesh.visible=false;return}const d=b.clone().sub(a),len=d.length();if(len<.001){mesh.visible=false;return}mesh.visible=true;mesh.position.copy(a).add(b).multiplyScalar(.5);mesh.quaternion.setFromUnitVectors(up,d.normalize());mesh.scale.set(rScale,rScale,len)}
+function ellipsoid(mesh,a,b,rx,rz){if(!a||!b){mesh.visible=false;return}const d=b.clone().sub(a),len=d.length();if(len<.001){mesh.visible=false;return}mesh.visible=true;mesh.position.copy(a).add(b).multiplyScalar(.5);mesh.quaternion.setFromUnitVectors(up,d.normalize());mesh.scale.set(rx,len*.62,rz)}
+function updateBody(pts){
+ const L=i=>pts[i]||null;
+ const shL=L(11),shR=L(12),hipL=L(23),hipR=L(24),elL=L(13),elR=L(14),wrL=L(15),wrR=L(16),knL=L(25),knR=L(26),anL=L(27),anR=L(28),nose=L(0);
+ const shoulders=mid(shL,shR),hips=mid(hipL,hipR);
+ if(!shoulders||!hips){bodyMeshes.forEach(m=>m.visible=false);return}
+ const sw=Math.max(.12,shL&&shR?shL.distanceTo(shR):.28);
+ // Shirt torso and collar/neck. The torso spans shoulder line to hip line.
+ ellipsoid(body.torso,shoulders,hips,sw*.61,sw*.34);
+ ellipsoid(body.chest,shoulders.clone().lerp(hips,.23),shoulders.clone().lerp(hips,.67),sw*.48,sw*.355);
+ const headTop=nose?nose.clone().add(new THREE.Vector3(0,.19,0)):shoulders.clone().add(new THREE.Vector3(0,.25,0));
+ const headBottom=nose?nose.clone().add(new THREE.Vector3(0,.015,0)):shoulders.clone().add(new THREE.Vector3(0,.08,0));
+ segment(body.neck,shoulders.clone().lerp(headBottom,.82),headBottom,sw*.16);
+ body.head.visible=true;body.head.position.copy(headTop).lerp(headBottom,.42);body.head.scale.set(sw*.39,sw*.52,sw*.34);
+ // Beige short sleeves, skin forearms and hands.
+ if(shL&&elL){const sleeveEnd=shL.clone().lerp(elL,.48);segment(body.leftSleeve,shL,sleeveEnd,sw*.42)}else body.leftSleeve.visible=false;
+ if(shR&&elR){const sleeveEnd=shR.clone().lerp(elR,.48);segment(body.rightSleeve,shR,sleeveEnd,sw*.42)}else body.rightSleeve.visible=false;
+ segment(body.leftForearm,elL,wrL,sw*.25);segment(body.rightForearm,elR,wrR,sw*.25);
+ for(const [mesh,p] of [[body.leftHand,wrL],[body.rightHand,wrR]]){mesh.visible=!!p;if(p){mesh.position.copy(p);mesh.scale.set(sw*.17,sw*.19,sw*.15)}}
+ // Trousers follow hips, knees and ankles.
+ segment(body.leftThigh,hipL,knL,sw*.42);segment(body.rightThigh,hipR,knR,sw*.42);
+ segment(body.leftShin,knL,anL,sw*.29);segment(body.rightShin,knR,anR,sw*.29);
+ for(const [mesh,p] of [[body.leftFoot,anL],[body.rightFoot,anR]]){mesh.visible=!!p;if(p){mesh.position.copy(p).add(new THREE.Vector3(0,-sw*.09,sw*.08));mesh.scale.set(sw*.25,sw*.12,sw*.38)}}
+}
+const up=new THREE.Vector3(0,1,0),vA=new THREE.Vector3(),vB=new THREE.Vector3();
+function resize(){const w=view.clientWidth,h=view.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}
+new ResizeObserver(resize).observe(view);resize();
+
+let frames=[],points=[],times=[],frameIndex=0,playing=false,last=0,span=0;
+function asList(v){
+ if(!Array.isArray(v))return null;
+ if(v.length===1&&Array.isArray(v[0])&&v[0].length>=33&&Array.isArray(v[0][0]))v=v[0];
+ return v.length>=33?v:null;
+}
+function getArray(frame,keys){
+ for(const k of keys){const a=asList(frame?.[k]);if(a)return a}
+ return null;
+}
+function point3(p){
+ if(Array.isArray(p))return [Number(p[0]),Number(p[1]),Number(p[2]),p.length>3?Number(p[3]):1];
+ if(p&&typeof p==='object')return [Number(p.x),Number(p.y),Number(p.z),Number(p.visibility??p.presence??1)];
+ return null;
+}
+function findFrameArray(obj){
+ if(Array.isArray(obj)){
+  if(obj.length&&obj.some(f=>getArray(f,['worldLandmarks','world_landmarks','poseWorldLandmarks','world'])||getArray(f,['landmarks','normalizedLandmarks','imageLandmarks'])))return obj;
+  for(const v of obj){const found=findFrameArray(v);if(found.length)return found}
+ }
+ if(obj&&typeof obj==='object'){
+  if(Array.isArray(obj.frames))return obj.frames;
+  for(const k of Object.keys(obj)){const found=findFrameArray(obj[k]);if(found.length)return found}
+ }
+ return [];
+}
+function fitAndConvert(raw,useWorld){
+ const clean=raw.map(p=>point3(p));
+ const valid=clean.filter(p=>p&&p.slice(0,3).every(Number.isFinite)&&p[3]>=.15);
+ if(valid.length<5)throw Error('Only '+valid.length+' usable landmarks were found in this frame.');
+ const xs=valid.map(p=>p[0]),ys=valid.map(p=>p[1]),zs=valid.map(p=>p[2]);
+ const minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys),minZ=Math.min(...zs),maxZ=Math.max(...zs);
+ const cx=(minX+maxX)/2,cy=(minY+maxY)/2,cz=(minZ+maxZ)/2;
+ const height=Math.max(maxY-minY,.01),scale=useWorld?1.65/height:1.65/height;
+ return clean.map(p=>{
+  if(!p||!p.slice(0,3).every(Number.isFinite)||p[3]<.15)return null;
+  // MediaPipe world coordinates use +Y up; normalized image coordinates use +Y down.
+  return new THREE.Vector3((p[0]-cx)*scale,(useWorld?-(p[1]-cy):-(p[1]-cy))*scale,(p[2]-cz)*scale);
+ });
+}
+function parseMotion(data){
+ const arr=findFrameArray(data);
+ if(!arr.length)throw Error('Could not find a frames array containing pose landmarks.');
+ const result=[];
+ for(let i=0;i<arr.length;i++){
+  const f=arr[i];
+  const world=getArray(f,['worldLandmarks','world_landmarks','poseWorldLandmarks','world']);
+  const image=getArray(f,['landmarks','normalizedLandmarks','imageLandmarks']);
+  const raw=world||image;
+  if(!raw){result.push(null);continue}
+  try{result.push(fitAndConvert(raw,!!world))}catch{result.push(null)}
+ }
+ const good=result.filter(Boolean);
+ if(!good.length)throw Error('Frames were found, but none contained at least five usable landmarks. Check that this is the Stage 2 motion JSON.');
+ return {arr,frames:result};
+}
+function renderFrame(i){
+ const pts=frames[i];if(!pts)return;
+ for(let j=0;j<33;j++){const p=pts[j];joints[j].visible=!!p&&$('showSkeleton').checked;if(p)joints[j].position.copy(p)}
+ updateBody(pts);
+ bones.forEach(b=>b.visible=b.visible&&$('showSkeleton').checked);
+ links.forEach(([a,b],k)=>{
+  const A=pts[a],B=pts[b],bone=bones[k];
+  if(!A||!B){bone.visible=false;return}
+  vA.copy(A);vB.copy(B);const d=vB.sub(vA),len=d.length();
+  bone.visible=len>.0001;
+  if(bone.visible){bone.position.copy(A).add(B).multiplyScalar(.5);bone.scale.set(1,len,1);bone.quaternion.setFromUnitVectors(up,d.normalize())}
+ });
+ $('timeline').value=i;
+ const count=pts.filter(Boolean).length;
+ readout.textContent=`Frame ${i+1}/${frames.length} · ${count}/33 visible landmarks`;
+}
+function tick(now){
+ requestAnimationFrame(tick);
+ if(playing&&frames.length&&now-last>33){
+  const step=Math.max(1,Math.round((now-last)/33*Number($('speed').value)));
+  frameIndex=Math.min(frames.length-1,frameIndex+step);
+  while(!frames[frameIndex]&&frameIndex<frames.length-1)frameIndex++;
+  renderFrame(frameIndex);last=now;
+  if(frameIndex>=frames.length-1){playing=false;$('play').textContent='▶ Play'}
+ }
+ controls.update();renderer.render(scene,camera);
+}
+requestAnimationFrame(tick);
+$('showSkeleton').addEventListener('change',()=>{if(frames[frameIndex])renderFrame(frameIndex)});
+$('file').addEventListener('change',async e=>{
+ const file=e.target.files?.[0];if(!file)return;
+ playing=false;$('play').textContent='▶ Play';status.textContent='Reading '+file.name+'…';
+ try{
+  const data=JSON.parse(await file.text()),parsed=parseMotion(data);
+  frames=parsed.frames;frameIndex=0;
+  const good=frames.filter(Boolean).length;
+  $('play').disabled=false;$('restart').disabled=false;$('timeline').disabled=false;
+  $('timeline').max=frames.length-1;$('timeline').value=0;
+  const first=frames.find(Boolean);const all=first.filter(Boolean);
+  // Camera and floor are framed around the detected pose, independent of camera distance in source.
+  controls.target.set(0,0,0);camera.position.set(0,0,3.2);controls.update();
+  renderFrame(0);
+  status.textContent=`Loaded ${frames.length} frames; ${good} contain usable pose landmarks.`;
+  if(!frames[0]){frameIndex=frames.findIndex(Boolean);renderFrame(frameIndex)}
+ }catch(err){frames=[];$('play').disabled=$('restart').disabled=$('timeline').disabled=true;status.textContent='Could not load motion: '+err.message}
+ e.target.value='';
+});
+$('play').onclick=()=>{if(!frames.length)return;if(frameIndex>=frames.length-1)frameIndex=0;playing=!playing;last=performance.now();$('play').textContent=playing?'Ⅱ Pause':'▶ Play'};
+$('restart').onclick=()=>{playing=false;frameIndex=frames.findIndex(Boolean);renderFrame(frameIndex);$('play').textContent='▶ Play'};
+$('timeline').addEventListener('input',e=>{playing=false;frameIndex=Number(e.target.value);if(frames[frameIndex])renderFrame(frameIndex);$('play').textContent='▶ Play'});
+</script>
+</body></html>
