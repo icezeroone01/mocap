@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0e1116">
+<title>Pocket Mocap Studio</title>
+<style>
+:root{color-scheme:dark;--bg:#0e1116;--card:#171c24;--ac:#4aa3ff;--tx:#e6e9ef;--mut:#8b95a5}
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+header{padding:10px 12px 0;max-width:900px;margin:auto}h1{font-size:18px;margin:0 0 8px}h1 small{color:var(--mut);font-weight:400;font-size:12px}
+nav{display:flex;gap:6px}nav button{flex:1}
+main{padding:10px 12px 40px;max-width:900px;margin:auto}
+.pane{display:none}.pane.on{display:block}
+button,.btn,select{background:var(--card);color:var(--tx);border:1px solid #2c3544;border-radius:8px;padding:10px 12px;font:inherit;min-height:44px;cursor:pointer}
+button.on,button.act{background:var(--ac);color:#04121f;border-color:var(--ac)}
+button:disabled{opacity:.4}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0;align-items:center}
+.stat{color:var(--mut);font-size:13px;white-space:pre-wrap;word-break:break-word;margin:6px 0}
+.err{color:#ff7b7b}
+.vwrap{position:relative}video{width:100%;display:block;background:#000}
+#ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#view{height:56vh;min-height:300px;background:#0a0d12;border-radius:10px;overflow:hidden}#view canvas{display:block}
+input[type=range],progress{width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px}
+figure{margin:0;background:var(--card);border-radius:8px;overflow:hidden;font-size:12px}
+figure img{width:100%;aspect-ratio:1;object-fit:cover;display:block}
+figcaption{padding:4px 6px;display:flex;justify-content:space-between;gap:4px;align-items:center}
+figcaption button{min-height:30px;padding:2px 8px}
+h2{font-size:15px;margin:14px 0 4px}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head><body>
+<header><h1>Pocket Mocap <small>Stage 2 · Motion Studio</small></h1>
+<nav id="tabs"><button data-p="track" class="on">Track</button><button data-p="studio">Studio</button><button data-p="ident">Identity</button></nav></header>
+<main>
+
+<section id="track" class="pane on">
+ <div class="row"><label class="btn">Choose MP4<input id="file" type="file" accept="video/*" hidden></label><span id="fname" class="stat"></span></div>
+ <div class="row"><label>Model <select id="model"><option>lite</option><option>full</option><option>heavy</option></select></label>
+ <label>Samples/s <select id="fps"><option>5</option><option selected>10</option><option>15</option><option>24</option><option>30</option></select></label></div>
+ <div class="row"><button id="go" disabled>Track motion</button><button id="expTrack" disabled>Export JSON</button></div>
+ <progress id="prog" value="0" max="1" hidden></progress>
+ <div class="vwrap"><video id="vid" playsinline muted controls></video><canvas id="ov"></canvas></div>
+ <p id="tstat" class="stat"></p>
+</section>
+
+<section id="studio" class="pane">
+ <div class="row"><label class="btn">Import motion JSON<input id="imp" type="file" accept=".json,application/json" hidden></label></div>
+ <p id="sinfo" class="stat">Track a video, or import a Pocket Mocap JSON file.</p>
+ <div id="view"></div>
+ <div class="row"><button id="bRestart">⟲</button><button id="bPrev">◀|</button><button id="bPlay">▶ Play</button><button id="bNext">|▶</button></div>
+ <input id="tl" type="range" min="0" max="1" step="0.001" value="0">
+ <p id="readout" class="stat"></p>
+ <div class="row" id="speeds"></div>
+ <h2>Processing</h2>
+ <div class="row"><label>Smoothing <input id="sm" type="range" min="0" max="0.9" step="0.05" value="0.5" style="width:140px"></label>
+ <label><input id="rt" type="checkbox" checked> Estimated root travel</label></div>
+ <p id="pstat" class="stat"></p>
+ <h2>Export</h2>
+ <div class="row" id="exports"></div>
+ <p class="stat">Skeleton colours: blue = left, orange = right, yellow arrow = body facing, green foot = estimated ground contact.</p>
+</section>
+
+<section id="ident" class="pane">
+ <p class="stat">Reference photos of the original model for a future digital-human stage. Stored only in this browser (IndexedDB). They are not uploaded, edited or regenerated. Clearing site data deletes them.</p>
+ <div class="row"><select id="cat"><option>Face – front</option><option>Face – left</option><option>Face – right</option><option>Full body – front</option><option>Full body – side</option><option>Full body – back</option><option>Other</option></select>
+ <label class="btn">Add photos<input id="imgs" type="file" accept="image/*" multiple hidden></label></div>
+ <p id="istat" class="stat"></p>
+ <div id="igrid" class="grid"></div>
+</section>
+</main>
+
+<script type="module">
+const $=id=>document.getElementById(id);
+const NAMES=('nose leftEyeInner leftEye leftEyeOuter rightEyeInner rightEye rightEyeOuter leftEar rightEar mouthLeft mouthRight leftShoulder rightShoulder leftElbow rightElbow leftWrist rightWrist leftPinky rightPinky leftIndex rightIndex leftThumb rightThumb leftHip rightHip leftKnee rightKnee leftAnkle rightAnkle leftHeel rightHeel leftFootIndex rightFootIndex hipCenter shoulderCenter headCenter').split(' ');
+// bones as [name,parentJoint,childJoint]; joints 33-35 are derived (hip/shoulder/head centres)
+const B=[['spine',33,34],['neck',34,35],['clavicleL',34,11],['clavicleR',34,12],['upperArmL',11,13],['foreArmL',13,15],['handL',15,19],['upperArmR',12,14],['foreArmR',14,16],['handR',16,20],['pelvisL',33,23],['pelvisR',33,24],['thighL',23,25],['shinL',25,27],['footL',27,31],['thighR',24,26],['shinR',26,28],['footR',28,32]];
+const FEET=[[27,29,31],[28,30,32]], VIS=0.2;
+const pct=(a,p)=>{const s=[...a].sort((x,y)=>x-y);return s[Math.floor(p*(s.length-1))]};
+const num=v=>typeof v==='number'&&isFinite(v);
+function dl(name,text,mime='application/json'){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:mime}));a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000)}
+
+/* ---------- tabs ---------- */
+document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{
+ document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x===b));
+ document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('on',p.id===b.dataset.p));
+ if(b.dataset.p==='studio'){resize();dirty=true} if(b.dataset.p==='ident')renderLib()});
+
+/* ---------- motion JSON import / normalisation ---------- */
+function findFrames(j){
+ if(Array.isArray(j))return j;
+ for(const k of ['frames','motion','samples','data','poses','results'])if(Array.isArray(j?.[k]))return j[k];
+ for(const v of Object.values(j||{}))if(Array.isArray(v)&&v.length&&typeof v[0]==='object')return v;
+ return null}
+function pt(p){let x,y,z,v;
+ if(Array.isArray(p))[x,y,z,v]=p;else if(p&&typeof p==='object'){x=p.x;y=p.y;z=p.z;v=p.visibility??p.v??p.presence}else return null;
+ if(!num(x)||!num(y)||!num(z))return null;return [x,y,z,num(v)?v:1]}
+function lmList(a){
+ if(!Array.isArray(a)||!a.length)return null;
+ if(Array.isArray(a[0])&&a[0].length>6)a=a[0]; // [[33 landmarks]] (per-person nesting)
+ return Array.from({length:33},(_,i)=>pt(a[i]))}
+function normalize(j){
+ const arr=findFrames(j);
+ if(!arr||!arr.length)throw Error('No frame array found (looked for frames / motion / samples / data, or a top-level array).');
+ const m=Object.assign({},j.video,j.meta,j.source);
+ const meta={width:m.width||m.videoWidth,height:m.height||m.videoHeight,fps:m.sampleFps||m.fps,fileName:m.fileName||m.name,model:m.model};
+ const keys=['timeSec','timeSeconds','time_s','t','time','timestamp','timestampMs','timestamp_ms','timeMs','time_ms'];
+ const tk=keys.find(k=>typeof arr[0]?.[k]==='number');
+ let raw=arr.map((f,i)=>tk?f[tk]:i/(meta.fps||10));
+ const last=Math.max(...raw);
+ const ms=tk&&(/ms/i.test(tk)||(['t','time','timestamp'].includes(tk)&&last>600));
+ let bad=0,noW=0,noL=0;
+ let frames=arr.map((f,i)=>{
+  const wl=lmList(f.worldLandmarks||f.world_landmarks||f.world),lm=lmList(f.landmarks||f.pose||f.normalizedLandmarks||f.imageLandmarks);
+  if(!wl)noW++;else bad+=wl.filter(p=>!p).length;if(!lm)noL++;
+  return{t:ms?raw[i]/1000:raw[i],lm,wl}});
+ if(noW===frames.length)throw Error('No worldLandmarks found in any frame (expected 33 {x,y,z,visibility} per frame).');
+ frames.sort((a,b)=>a.t-b.t);
+ return{frames,meta,raw:j,report:`${frames.length} frames, ${frames[0].t.toFixed(2)}–${frames.at(-1).t.toFixed(2)} s\ntime field: ${tk||'none (assumed '+(meta.fps||10)+' fps)'}${ms?' (ms→s)':''}\nframes without world data: ${noW}; invalid world points: ${bad}; frames without image landmarks: ${noL}`}}
+
+/* ---------- processing: gap fill, smoothing, root, orientation, bones, contacts ---------- */
+function fill(s){
+ const n=s.length,ok=[];for(let i=0;i<n;i++)if(!isNaN(s[i]))ok.push(i);
+ if(!ok.length){s.fill(0);return false}
+ for(let i=0;i<ok[0];i++)s[i]=s[ok[0]];for(let i=ok.at(-1)+1;i<n;i++)s[i]=s[ok.at(-1)];
+ for(let k=0;k<ok.length-1;k++){const a=ok[k],b=ok[k+1];for(let i=a+1;i<b;i++)s[i]=s[a]+(s[b]-s[a])*(i-a)/(b-a)}return true}
+function smooth(s,sm){ // forward+backward exponential filter = zero phase lag
+ const a=1-sm;if(a>=1)return;
+ for(let i=1;i<s.length;i++)s[i]=s[i-1]+a*(s[i]-s[i-1]);
+ for(let i=s.length-2;i>=0;i--)s[i]=s[i+1]+a*(s[i]-s[i+1])}
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],len=v=>Math.hypot(v[0],v[1],v[2]);
+const jp=(p,j)=>[p[j*3],p[j*3+1],p[j*3+2]];
+const ang=(p,a,b,c)=>{const u=sub(jp(p,a),jp(p,b)),v=sub(jp(p,c),jp(p,b));return Math.acos(Math.max(-1,Math.min(1,(u[0]*v[0]+u[1]*v[1]+u[2]*v[2])/(len(u)*len(v)||1))))*180/Math.PI};
+function facing(p){ // forward = (hip/shoulder left-minus-right) × up ; 0° = facing +z (toward viewer)
+ const h=sub(jp(p,23),jp(p,24)),s=sub(jp(p,11),jp(p,12)),r=[h[0]+s[0],h[1]+s[1],h[2]+s[2]];
+ const f=[-r[2],0,r[0]],l=len(f)||1;return{f:[f[0]/l,0,f[2]/l],yaw:Math.atan2(f[0],f[2])*180/Math.PI}}
+function process(m,sm,useRoot){
+ const n=m.frames.length,J=36,pos=Array.from({length:n},()=>new Float32Array(J*3)),dead=[];
+ for(let j=0;j<33;j++)for(let a=0;a<3;a++){
+  const s=new Float64Array(n).fill(NaN);
+  m.frames.forEach((f,i)=>{const p=f.wl&&f.wl[j];if(p&&p[3]>=VIS)s[i]=a==0?p[0]:a==1?-p[1]:-p[2]}); // MediaPipe (x,y-down,z) → three (x,y-up,-z)
+  if(!fill(s)&&a==0)dead.push(NAMES[j]);smooth(s,sm);
+  for(let i=0;i<n;i++)pos[i][j*3+a]=s[i]}
+ for(const p of pos)for(const [d,a,b] of [[33,23,24],[34,11,12],[35,7,8]])for(let c=0;c<3;c++)p[d*3+c]=(p[a*3+c]+p[b*3+c])/2;
+ // root travel: from image-space hip centre, scaled by torso length (world metres / image units). Approximate, no depth.
+ const root=Array.from({length:n},()=>[0,0,0]);let ri={method:'none (world landmarks are hip-centred; no travel recorded)'};
+ if(useRoot){
+  const asp0=m.meta.width&&m.meta.height?m.meta.width/m.meta.height:null,asp=asp0||9/16,ks=[];
+  const hx=new Float64Array(n).fill(NaN),hy=new Float64Array(n).fill(NaN);
+  m.frames.forEach((f,i)=>{const l=f.lm;if(!l||!l[23]||!l[24]||!l[11]||!l[12])return;
+   const cx=(l[23][0]+l[24][0])/2,cy=(l[23][1]+l[24][1])/2,sx=(l[11][0]+l[12][0])/2,sy=(l[11][1]+l[12][1])/2;
+   const dI=Math.hypot((sx-cx)*asp,sy-cy),dW=len(sub(jp(pos[i],34),jp(pos[i],33)));
+   if(dI>1e-3){hx[i]=cx;hy[i]=cy;ks.push(dW/dI)}});
+  if(ks.length>2){const k=pct(ks,.5);fill(hx);fill(hy);smooth(hx,sm);smooth(hy,sm);
+   for(let i=0;i<n;i++)root[i]=[(hx[i]-hx[0])*asp*k,-(hy[i]-hy[0])*k,0];
+   ri={method:'image-space hip centre × median torso scale (x,y only; depth travel not recoverable)',metersPerImageHeight:+k.toFixed(3),aspectAssumed:!asp0,aspect:+asp.toFixed(4)}}
+  else ri={method:'unavailable (image landmarks missing in file)'}}
+ // ground contact (heuristic): foot height above clip-wide floor and low ankle speed
+ const H=pos.map((p,i)=>FEET.map(f=>Math.min(...f.map(j=>p[j*3+1]))+root[i][1]));
+ const floor=pct(H.flat(),.05),contact=pos.map((p,i)=>FEET.map((f,s)=>{
+  const a=Math.max(0,i-1),b=Math.min(n-1,i+1),dt=(m.frames[b].t-m.frames[a].t)||1,j=f[0];
+  const v=Math.hypot(pos[b][j*3]+root[b][0]-pos[a][j*3]-root[a][0],pos[b][j*3+1]+root[b][1]-pos[a][j*3+1]-root[a][1],pos[b][j*3+2]-pos[a][j*3+2])/dt;
+  return H[i][s]-floor<0.06&&v<0.6}));
+ const bd=pos.map(p=>B.flatMap(([,a,b])=>{const d=sub(jp(p,b),jp(p,a)),l=len(d)||1;return[d[0]/l,d[1]/l,d[2]/l]}));
+ const fc=pos.map(facing),angles=pos.map(p=>({elbowL:ang(p,11,13,15),elbowR:ang(p,12,14,16),kneeL:ang(p,23,25,27),kneeR:ang(p,24,26,28)}));
+ return{pos,root,bd,fc,angles,contact,floor,ri,dead}}
+
+/* ---------- export architecture ---------- */
+let motion=null,P=null,exportObj=null;
+const r4=v=>Math.round(v*1e4)/1e4;
+function buildProcessed(){
+ const fr=motion.frames;
+ return{format:'pocket-mocap-processed',version:1,source:motion.meta,
+ coordinateSystem:'right-handed, metres, +y up, +z toward the camera; origin = hip centre of frame 0 plus estimated root offset. Converted from MediaPipe world (x, y-down, z) as (x,-y,-z).',
+ processing:{visibilityThreshold:VIS,gapFill:'linear',smoothing:{type:'forward-backward exponential',strength:+$('sm').value},root:P.ri,groundEstimate:{floorY:r4(P.floor),method:'5th percentile of lowest foot point; contact = <6 cm above floor and ankle speed <0.6 m/s (heuristic)'},deadLandmarks:P.dead},
+ joints:NAMES,jointLayout:'flat [x,y,z]×36 per frame (indices 33-35 derived: hipCenter, shoulderCenter, headCenter)',
+ bones:B.map(([name,parent,child])=>({name,parent:NAMES[parent],child:NAMES[child]})),boneLayout:'flat unit direction [x,y,z]×bones per frame',
+ rotations:null,
+ limitations:['Landmarks are positions, not bone rotations. No joint rotations are included.','Bone directions leave twist about the bone axis unobserved; a retargeter must supply it.','Depth from one camera is approximate; root travel is estimated from the image and has no depth component.','Ground contact is a heuristic estimate.'],
+ frames:fr.map((f,i)=>({frame:i,timeSec:+f.t.toFixed(4),root:P.root[i].map(r4),joints:Array.from(P.pos[i],r4),boneDirections:P.bd[i].map(r4),facing:{yawDeg:+P.fc[i].yaw.toFixed(2),forward:P.fc[i].f.map(r4)},angles:Object.fromEntries(Object.entries(P.angles[i]).map(([k,v])=>[k,+v.toFixed(1)])),contacts:{left:P.contact[i][0],right:P.contact[i][1]}}))}}
+const EXPORTERS=[
+ {id:'orig',label:'Original JSON',ext:'json',available:()=>!!exportObj,build:()=>JSON.stringify(exportObj)},
+ {id:'proc',label:'Processed JSON',ext:'json',available:()=>!!P,build:()=>JSON.stringify(buildProcessed())},
+ {id:'bvh',label:'BVH',available:()=>false,reason:'Needs a hierarchy of joint rotations with twist; only positions exist.'},
+ {id:'gltf',label:'glTF',available:()=>false,reason:'Needs a rigged target skeleton and rotation tracks; not generated from positions alone.'}];
+const exWrap=$('exports');
+EXPORTERS.forEach(e=>{const b=document.createElement('button');b.textContent=e.label+(e.build?'':' ✕');b.disabled=!e.build;b.title=e.reason||'';e.btn=b;
+ if(e.build)b.onclick=()=>{try{dl((motion?.meta.fileName||'motion').replace(/\.[^.]+$/,'')+'_'+e.id+'.'+e.ext,e.build())}catch(x){$('sinfo').textContent='Export failed: '+x.message}};exWrap.appendChild(b)});
+const refreshExports=()=>EXPORTERS.forEach(e=>{if(e.build)e.btn.disabled=!e.available()});
+$('sinfo').after(Object.assign(document.createElement('p'),{className:'stat',textContent:'BVH and glTF are not offered: they need joint rotations / a rig that cannot be derived from landmark positions alone.'}));
+
+/* ---------- 3D viewer ---------- */
+let THREE,controls,renderer,scene,camera,ready=false,dirty=true,jm={},bm=[],arrow,grid;
+const view=$('view');
+function resize(){if(!ready)return;const w=view.clientWidth,h=view.clientHeight;if(!w||!h)return;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();dirty=true}
+async function init3d(){
+ try{THREE=await import('three');const {OrbitControls}=await import('three/addons/controls/OrbitControls.js');
+ renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));view.appendChild(renderer.domElement);
+ scene=new THREE.Scene();scene.background=new THREE.Color(0x0a0d12);
+ camera=new THREE.PerspectiveCamera(45,1,.05,50);camera.position.set(0,.3,3);
+ controls=new OrbitControls(camera,renderer.domElement);controls.target.set(0,0,0);controls.addEventListener('change',()=>dirty=true);
+ scene.add(new THREE.HemisphereLight(0xffffff,0x334455,1.6));const dl=new THREE.DirectionalLight(0xffffff,1.2);dl.position.set(2,4,3);scene.add(dl);
+ grid=new THREE.GridHelper(4,16,0x3a4658,0x252d3a);scene.add(grid);scene.add(new THREE.AxesHelper(.3));
+ const mat=c=>new THREE.MeshStandardMaterial({color:c,roughness:.5});
+ const side=j=>j>=7&&j<=32?(j%2?0x4aa3ff:0xff9a3c):0xdddddd;
+ for(const j of [0,7,8,...Array.from({length:25},(_,i)=>i+11),33,34,35]){
+  const m=new THREE.Mesh(new THREE.IcosahedronGeometry(j==35?.09:j==33?.03:.017,1),mat(side(j)));
+  if(j==35){m.material.transparent=true;m.material.opacity=.45}m.userData.c=side(j);scene.add(m);jm[j]=m}
+ B.forEach(([n])=>{const m=new THREE.Mesh(new THREE.CylinderGeometry(.013,.013,1,8),mat(n.endsWith('L')?0x4aa3ff:n.endsWith('R')?0xff9a3c:0xbbbbbb));scene.add(m);bm.push(m)});
+ arrow=new THREE.ArrowHelper(new THREE.Vector3(0,0,1),new THREE.Vector3(),.5,0xffd84a,.12,.08);scene.add(arrow);
+ new ResizeObserver(resize).observe(view);ready=true;resize();
+ }catch(e){view.innerHTML='<p class="stat err" style="padding:12px">3D viewer failed to load Three.js ('+e.message+'). Check your connection.</p>'}}
+init3d();
+
+/* ---------- playback ---------- */
+let T=0,playing=false,speed=1,last=performance.now();const cur=new Float32Array(108);
+const tl=$('tl'),span=()=>[motion.frames[0].t,motion.frames.at(-1).t];
+function idxAt(t){const f=motion.frames;let lo=0,hi=f.length-1;while(lo<hi){const m=(lo+hi+1)>>1;if(f[m].t<=t)lo=m;else hi=m-1}return lo}
+function setPlay(){$('bPlay').textContent=playing?'❚❚ Pause':'▶ Play'}
+[.25,.5,1,2].forEach(s=>{const b=document.createElement('button');b.textContent=s+'x';b.className=s==1?'act':'';b.onclick=()=>{speed=s;[...$('speeds').children].forEach(x=>x.classList.toggle('act',x===b))};$('speeds').appendChild(b)});
+$('bPlay').onclick=()=>{if(!motion)return;if(!playing&&T>=span()[1])T=span()[0];playing=!playing;last=performance.now();setPlay()};
+$('bRestart').onclick=()=>{if(!motion)return;T=span()[0];dirty=true};
+const step=d=>{if(!motion)return;playing=false;setPlay();const f=motion.frames,i=idxAt(T),k=Math.max(0,Math.min(f.length-1,(Math.abs(f[Math.min(i+1,f.length-1)].t-T)<Math.abs(T-f[i].t)?i+1:i)+d));T=f[k].t;dirty=true};
+$('bPrev').onclick=()=>step(-1);$('bNext').onclick=()=>step(1);
+tl.oninput=()=>{if(!motion)return;T=+tl.value;dirty=true};
+function draw(){
+ const f=motion.frames,n=f.length,i=idxAt(T),i2=Math.min(i+1,n-1),u=i2==i?0:Math.max(0,Math.min(1,(T-f[i].t)/(f[i2].t-f[i].t)));
+ const a=P.pos[i],b=P.pos[i2],ra=P.root[i],rb=P.root[i2];
+ for(let k=0;k<108;k++){const c=k%3;cur[k]=a[k]+ra[c]+(b[k]+rb[c]-a[k]-ra[c])*u}
+ const near=u>.5?i2:i,ct=P.contact[near];
+ for(const j in jm){jm[j].position.fromArray(cur,j*3);const s=FEET[0].includes(+j)?ct[0]:FEET[1].includes(+j)?ct[1]:false;jm[j].material.color.setHex(s?0x44ff88:jm[j].userData.c)}
+ const v1=new THREE.Vector3(),v2=new THREE.Vector3(),up=new THREE.Vector3(0,1,0);
+ B.forEach(([,p,c],k)=>{v1.fromArray(cur,p*3);v2.fromArray(cur,c*3);const d=v2.sub(v1),L=d.length()||1e-6,m=bm[k];m.position.copy(v1).addScaledVector(d,.5);m.scale.y=L;m.quaternion.setFromUnitVectors(up,d.divideScalar(L))});
+ const fc=facing(cur);arrow.position.fromArray(cur,33*3);arrow.setDirection(new THREE.Vector3(fc.f[0],0,fc.f[2]));
+ grid.position.y=P.floor;
+ const [t0,t1]=span();tl.value=T;
+ $('readout').textContent=`Frame ${near+1}/${n} · ${T.toFixed(3)} s / ${t1.toFixed(3)} s · facing ${fc.yaw.toFixed(0)}° · feet L ${ct[0]?'●':'○'} R ${ct[1]?'●':'○'} · elbows ${P.angles[near].elbowL.toFixed(0)}°/${P.angles[near].elbowR.toFixed(0)}° knees ${P.angles[near].kneeL.toFixed(0)}°/${P.angles[near].kneeR.toFixed(0)}°`;
+ renderer.render(scene,camera)}
+function tick(now){requestAnimationFrame(tick);const dt=Math.min((now-last)/1000,.1);last=now;
+ if(playing&&motion){T+=dt*speed;if(T>=span()[1]){T=span()[1];playing=false;setPlay()}dirty=true}
+ if(dirty&&ready&&motion&&P&&$('studio').classList.contains('on')){dirty=false;draw()}}
+requestAnimationFrame(tick);
+
+function reprocess(){if(!motion)return;
+ P=process(motion,+$('sm').value,$('rt').checked);const n=motion.frames.length,c=P.contact.reduce((s,x)=>[s[0]+x[0],s[1]+x[1]],[0,0]);
+ $('pstat').textContent=`Root: ${P.ri.method}${P.ri.aspectAssumed?' (video size not in file: assumed 9:16)':''}\nFloor estimate y=${P.floor.toFixed(3)} m · contact L ${(100*c[0]/n).toFixed(0)}% R ${(100*c[1]/n).toFixed(0)}% of frames (heuristic)\nGap-filled & smoothed positions; bone directions, facing and elbow/knee angles are computed. Joint rotations are NOT computed.`+(P.dead.length?'\nNo data at all for: '+P.dead.join(', '):'');
+ refreshExports();dirty=true}
+$('sm').onchange=reprocess;$('rt').onchange=reprocess;
+function loadMotion(m,exp){
+ motion=m;exportObj=exp;const [t0,t1]=span();tl.min=t0;tl.max=t1;T=t0;playing=false;setPlay();
+ $('sinfo').textContent=m.report;reprocess()}
+$('imp').onchange=async e=>{const f=e.target.files[0];if(!f)return;
+ try{const j=JSON.parse(await f.text()),m=normalize(j);m.meta.fileName=m.meta.fileName||f.name;loadMotion(m,j)}
+ catch(x){$('sinfo').innerHTML='';$('sinfo').append(Object.assign(document.createElement('span'),{className:'err',textContent:'Import failed: '+x.message}))}
+ e.target.value=''};
+
+/* ---------- tracking (MediaPipe Pose Landmarker) ---------- */
+const VER='0.10.14',WASM=`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VER}/wasm`,
+ MODEL=m=>`https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${m}/float16/latest/pose_landmarker_${m}.task`;
+const vid=$('vid'),ov=$('ov'),tst=t=>$('tstat').textContent=t;
+let mp=null,lms={},tm=null,url=null,fileName='';
+async function probe(u){try{const r=await fetch(u,{method:'HEAD'});if(!r.ok)throw Error('HTTP '+r.status)}catch(e){throw Error(`Cannot load ${u} (${e.message})`)}}
+async function getLm(name){
+ if(lms[name])return lms[name];
+ if(!mp){tst('Loading MediaPipe library…');try{mp=await import(`https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VER}/vision_bundle.mjs`)}catch(e){throw Error('MediaPipe library failed to load from jsDelivr: '+e.message)}}
+ tst('Checking WASM and model files…');await probe(WASM+'/vision_wasm_internal.js');await probe(MODEL(name));
+ const fs=await mp.FilesetResolver.forVisionTasks(WASM);
+ for(const d of ['GPU','CPU']){try{return lms[name]=await mp.PoseLandmarker.createFromOptions(fs,{baseOptions:{modelAssetPath:MODEL(name),delegate:d},runningMode:'VIDEO',numPoses:1})}catch(e){if(d=='CPU')throw Error('Model failed to start: '+e.message)}}}
+$('file').onchange=e=>{const f=e.target.files[0];if(!f)return;if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(f);fileName=f.name;vid.src=url;$('fname').textContent=f.name;tm=null;exportObj=null;
+ vid.onloadedmetadata=()=>{$('go').disabled=false;tst(`${vid.videoWidth}×${vid.videoHeight}, ${vid.duration.toFixed(1)} s`)};
+ vid.onerror=()=>tst('This video cannot be played in the browser (try an H.264 MP4).')};
+const seek=t=>new Promise(r=>{if(Math.abs(vid.currentTime-t)<1e-4)return r();const h=()=>{clearTimeout(to);vid.removeEventListener('seeked',h);r()},to=setTimeout(h,4000);vid.addEventListener('seeked',h);vid.currentTime=t});
+const rnd=(p,d=5)=>({x:+p.x.toFixed(d),y:+p.y.toFixed(d),z:+p.z.toFixed(d),visibility:+(p.visibility??0).toFixed(3)});
+$('go').onclick=async()=>{
+ const go=$('go'),pr=$('prog');go.disabled=true;$('expTrack').disabled=true;playing=false;
+ try{
+  const lm=await getLm($('model').value),fps=+$('fps').value,N=Math.floor(vid.duration*fps),frames=[];
+  vid.pause();pr.hidden=false;pr.max=N;
+  for(let i=0;i<N;i++){const t=i/fps;await seek(t);
+   const res=lm.detectForVideo(vid,Math.round(t*1000)+1),L=res.landmarks?.[0],W=res.worldLandmarks?.[0];
+   frames.push({frame:i,timeSec:+t.toFixed(4),timeMs:Math.round(t*1000),landmarks:L?L.map(p=>rnd(p)):null,worldLandmarks:W?W.map(p=>rnd(p)):null});
+   pr.value=i+1;if(i%3==0)tst(`Tracking ${i+1}/${N}… keep this tab open`)}
+  const obj={app:'Pocket Mocap',format:'pocket-mocap-motion',version:2,source:{fileName,width:vid.videoWidth,height:vid.videoHeight,durationSec:+vid.duration.toFixed(3),sampleFps:fps,model:$('model').value},frames};
+  tm=normalize(obj);tm.meta.fileName=fileName;exportObj=obj;$('expTrack').disabled=false;
+  loadMotion(tm,obj);tst(`Done: ${frames.filter(f=>f.worldLandmarks).length}/${N} frames with a detected body. Open the Studio tab to view it.`);
+ }catch(e){tst('Tracking failed: '+e.message);$('tstat').classList.add('err');setTimeout(()=>$('tstat').classList.remove('err'),100)}
+ pr.hidden=true;go.disabled=false};
+$('expTrack').onclick=()=>exportObj&&dl(fileName.replace(/\.[^.]+$/,'')+'_motion.json',JSON.stringify(exportObj));
+const CON=()=>mp?.PoseLandmarker?.POSE_CONNECTIONS||[];
+(function ovLoop(){requestAnimationFrame(ovLoop);
+ if(!tm||!$('track').classList.contains('on')||!vid.videoWidth)return;
+ if(ov.width!==vid.videoWidth){ov.width=vid.videoWidth;ov.height=vid.videoHeight}
+ const x=ov.getContext('2d'),W=ov.width,H=ov.height;x.clearRect(0,0,W,H);
+ const f=tm.frames[Math.min(idxNear(vid.currentTime),tm.frames.length-1)],l=f?.lm;if(!l)return;
+ x.strokeStyle='#4aa3ff';x.lineWidth=Math.max(2,W/300);x.fillStyle='#ff9a3c';
+ for(const c of CON()){const a=l[c.start],b=l[c.end];if(a&&b&&a[3]>.3&&b[3]>.3){x.beginPath();x.moveTo(a[0]*W,a[1]*H);x.lineTo(b[0]*W,b[1]*H);x.stroke()}}
+ for(const p of l)if(p&&p[3]>.3){x.beginPath();x.arc(p[0]*W,p[1]*H,Math.max(2,W/250),0,7);x.fill()}})();
+function idxNear(t){const f=tm.frames;let lo=0,hi=f.length-1;while(lo<hi){const m=(lo+hi)>>1;if(f[m].t<t)lo=m+1;else hi=m}return lo>0&&Math.abs(f[lo-1].t-t)<Math.abs(f[lo].t-t)?lo-1:lo}
+
+/* ---------- identity reference library (IndexedDB, local only) ---------- */
+const DB=()=>new Promise((res,rej)=>{const r=indexedDB.open('pocketmocap',1);r.onupgradeneeded=()=>r.result.createObjectStore('refs',{keyPath:'id',autoIncrement:true});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+const tx=async(mode,fn)=>{const d=await DB();return new Promise((res,rej)=>{const t=d.transaction('refs',mode),q=fn(t.objectStore('refs'));t.oncomplete=()=>res(q&&q.result);t.onerror=()=>rej(t.error)})};
+let urls=[];
+async function renderLib(){
+ try{const all=await tx('readonly',s=>s.getAll());urls.forEach(URL.revokeObjectURL);urls=[];const g=$('igrid');g.innerHTML='';
+  $('istat').textContent=`${all.length} photo(s), ${(all.reduce((s,r)=>s+r.blob.size,0)/1048576).toFixed(1)} MB stored in this browser.`;
+  for(const r of all){const u=URL.createObjectURL(r.blob);urls.push(u);const fg=document.createElement('figure');
+   const a=document.createElement('a');a.href=u;a.target='_blank';const im=document.createElement('img');im.src=u;im.alt=r.name;a.appendChild(im);
+   const cp=document.createElement('figcaption'),sp=document.createElement('span');sp.textContent=r.cat;const del=document.createElement('button');del.textContent='✕';
+   del.onclick=async()=>{if(confirm('Delete this reference photo?')){await tx('readwrite',s=>s.delete(r.id));renderLib()}};
+   cp.append(sp,del);fg.append(a,cp);g.appendChild(fg)}
+ }catch(e){$('istat').textContent='Storage unavailable: '+e.message}}
+$('imgs').onchange=async e=>{
+ try{for(const f of e.target.files)await tx('readwrite',s=>s.add({name:f.name,cat:$('cat').value,type:f.type,blob:f,added:Date.now()}));navigator.storage?.persist?.()}
+ catch(x){$('istat').textContent='Could not save: '+x.message}
+ e.target.value='';renderLib()};
+</script>
+</body></html>
