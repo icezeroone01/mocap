@@ -1,333 +1,176 @@
-
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Pocket Mocap Stage 3</title>
-
+<meta name="theme-color" content="#10131b">
+<title>Pocket Mocap — Stage 3</title>
 <style>
 *{box-sizing:border-box}
-body{
- margin:0;
- background:#10131b;
- color:white;
- font-family:Arial,sans-serif;
- text-align:center;
-}
-header{
- padding:18px 10px;
- background:#202638;
-}
-h2{margin:8px 0}
-p{color:#bbc5d8}
-.controls{padding:15px 5px}
-button,input{
- margin:7px;
- padding:12px;
- border-radius:9px;
- font-size:16px;
-}
-button{cursor:pointer}
-#status{
- padding:12px;
- color:#9ee7b2;
- min-height:45px;
-}
-#view{
- width:100%;
- height:65vh;
- min-height:350px;
-}
-canvas{display:block}
+body{margin:0;background:#10131b;color:#eef3fb;font:15px/1.45 system-ui,sans-serif}
+header{padding:16px;background:#202638;text-align:center}
+h1{font-size:19px;margin:0 0 4px}header p{margin:0;color:#b8c5d8}
+main{max-width:760px;margin:auto;padding:12px}
+.panel{background:#1a2130;border:1px solid #303b50;border-radius:12px;padding:12px;margin-bottom:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button,.filelabel,select{min-height:44px;padding:9px 13px;border-radius:8px;border:1px solid #42516b;background:#263249;color:#fff;font:inherit}
+button{cursor:pointer}button:disabled{opacity:.45;cursor:not-allowed}
+.filelabel{display:inline-flex;align-items:center;cursor:pointer}input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+#status{color:#9ee7b2;min-height:40px;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0}
+#view{height:min(62vh,600px);min-height:360px;background:#080b11;border-radius:10px;overflow:hidden}
+#view canvas{display:block;width:100%;height:100%}
+input[type=range]{width:100%;accent-color:#54b6ff}
+.small{color:#aebbd0;font-size:13px}
+#readout{font-variant-numeric:tabular-nums}
 </style>
 </head>
-
 <body>
+<header><h1>Pocket Mocap — Stage 3</h1><p>3D motion skeleton viewer</p></header>
+<main>
+ <section class="panel">
+  <div class="row">
+   <label class="filelabel" for="file">Choose motion JSON</label>
+   <input id="file" type="file" accept=".json,application/json">
+   <button id="play" disabled>▶ Play</button>
+   <button id="restart" disabled>Restart</button>
+   <select id="speed" aria-label="Playback speed">
+    <option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option>
+   </select>
+  </div>
+  <div id="status">Choose the motion JSON exported by Pocket Mocap Stage 2.</div>
+  <p class="small" id="readout">No motion loaded.</p>
+  <input id="timeline" type="range" min="0" max="0" value="0" step="1" disabled>
+ </section>
+ <div id="view" aria-label="3D skeleton viewer"></div>
+ <section class="panel small">
+  Drag to rotate. Pinch or scroll to zoom. The viewer uses world landmarks when available; normalized image landmarks are a fallback.
+ </section>
+</main>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import {OrbitControls} from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/controls/OrbitControls.js';
 
-<header>
-<h2>Pocket Mocap — Stage 3</h2>
-<p>3D Motion Skeleton Test</p>
-</header>
+const $=id=>document.getElementById(id);
+const status=$('status'),readout=$('readout'),view=$('view');
+const links=[[11,12],[11,13],[13,15],[15,17],[15,19],[15,21],[12,14],[14,16],[16,18],[16,20],[16,22],[11,23],[12,24],[23,24],[23,25],[25,27],[27,29],[27,31],[29,31],[24,26],[26,28],[28,30],[28,32],[30,32],[11,0],[12,0],[0,1],[1,2],[2,3],[0,4],[4,5],[5,6],[6,8],[3,7]];
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x080b11);
+const camera=new THREE.PerspectiveCamera(42,1,.01,100);camera.position.set(0,0,3);
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:false});
+renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));renderer.outputColorSpace=THREE.SRGBColorSpace;view.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff,0x445066,2));
+const key=new THREE.DirectionalLight(0xffffff,2);key.position.set(2,4,5);scene.add(key);
+const controls=new OrbitControls(camera,renderer.domElement);controls.enableDamping=true;
+const grid=new THREE.GridHelper(4,20,0x45536b,0x263044);grid.position.y=-.9;scene.add(grid);
+const jointMat=new THREE.MeshStandardMaterial({color:0x4fc3ff,emissive:0x06344d,roughness:.55});
+const boneMat=new THREE.MeshStandardMaterial({color:0xd8b58d,roughness:.7});
+const joints=Array.from({length:33},()=>{const m=new THREE.Mesh(new THREE.SphereGeometry(.018,12,10),jointMat);scene.add(m);return m});
+const bones=links.map(()=>{const m=new THREE.Mesh(new THREE.CylinderGeometry(.009,.009,1,7),boneMat);scene.add(m);return m});
+const up=new THREE.Vector3(0,1,0),vA=new THREE.Vector3(),vB=new THREE.Vector3();
+function resize(){const w=view.clientWidth,h=view.clientHeight;if(!w||!h)return;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}
+new ResizeObserver(resize).observe(view);resize();
 
-<div class="controls">
-<input type="file" id="file" accept=".json,application/json">
-<br>
-<button id="play">Play</button>
-<button id="pause">Pause</button>
-<button id="restart">Restart</button>
-</div>
-
-<div id="status">Choose your original Stage 2 motion JSON.</div>
-<div id="view"></div>
-
-<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
-
-<script>
-const status=document.getElementById("status");
-
-if(typeof THREE==="undefined"){
- status.textContent="3D library failed to load. Check your internet connection or content blocker.";
- throw new Error("Three.js unavailable");
+let frames=[],points=[],times=[],frameIndex=0,playing=false,last=0,span=0;
+function asList(v){
+ if(!Array.isArray(v))return null;
+ if(v.length===1&&Array.isArray(v[0])&&v[0].length>=33&&Array.isArray(v[0][0]))v=v[0];
+ return v.length>=33?v:null;
 }
-
-const scene=new THREE.Scene();
-scene.background=new THREE.Color(0x10131b);
-
-const camera=new THREE.PerspectiveCamera(40,1,0.1,100);
-camera.position.set(0,0,8);
-camera.lookAt(0,0,0);
-
-const renderer=new THREE.WebGLRenderer({antialias:true});
-renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
-document.getElementById("view").appendChild(renderer.domElement);
-
-scene.add(new THREE.HemisphereLight(0xffffff,0x555577,2));
-
-const light=new THREE.DirectionalLight(0xffffff,2);
-light.position.set(3,5,6);
-scene.add(light);
-
-const floor=new THREE.GridHelper(8,16,0x445577,0x263044);
-floor.position.y=-2.5;
-scene.add(floor);
-
-// Skeleton joints
-const joints=[];
-for(let i=0;i<33;i++){
- const material=new THREE.MeshStandardMaterial({
-  color:0x39c5ff,
-  emissive:0x075080
- });
- const sphere=new THREE.Mesh(
-  new THREE.SphereGeometry(0.055,16,12),
-  material
- );
- scene.add(sphere);
- joints.push(sphere);
+function getArray(frame,keys){
+ for(const k of keys){const a=asList(frame?.[k]);if(a)return a}
+ return null;
 }
-
-// Body connections
-const connections=[
- [11,12],
- [11,13],[13,15],
- [12,14],[14,16],
- [11,23],[12,24],[23,24],
- [23,25],[25,27],[27,29],[27,31],
- [24,26],[26,28],[28,30],[28,32],
- [11,0],[12,0],
- [0,1],[1,2],[2,3],
- [0,4],[4,5],[5,6]
-];
-
-const bones=[];
-connections.forEach(()=>{
- const bone=new THREE.Mesh(
-  new THREE.CylinderGeometry(0.025,0.025,1,8),
-  new THREE.MeshStandardMaterial({color:0xe7bd91})
- );
- scene.add(bone);
- bones.push(bone);
-});
-
-function resize(){
- const view=document.getElementById("view");
- const w=view.clientWidth;
- const h=view.clientHeight;
- camera.aspect=w/h;
- camera.updateProjectionMatrix();
- renderer.setSize(w,h);
+function point3(p){
+ if(Array.isArray(p))return [Number(p[0]),Number(p[1]),Number(p[2]),p.length>3?Number(p[3]):1];
+ if(p&&typeof p==='object')return [Number(p.x),Number(p.y),Number(p.z),Number(p.visibility??p.presence??1)];
+ return null;
 }
-window.addEventListener("resize",resize);
-resize();
-
-// Motion data
-let frames=[];
-let frameIndex=0;
-let playing=false;
-let lastTime=0;
-
-function findFrames(data){
- if(Array.isArray(data)){
-  if(data.length && data.some(f=>
-   f && typeof f==="object" &&
-   (Array.isArray(f.worldLandmarks)||
-    Array.isArray(f.poseWorldLandmarks))
-  )){
-   return data.filter(f=>
-    f && (Array.isArray(f.worldLandmarks)||
-          Array.isArray(f.poseWorldLandmarks))
-   );
-  }
-
-  for(const item of data){
-   const found=findFrames(item);
-   if(found.length)return found;
-  }
+function findFrameArray(obj){
+ if(Array.isArray(obj)){
+  if(obj.length&&obj.some(f=>getArray(f,['worldLandmarks','world_landmarks','poseWorldLandmarks','world'])||getArray(f,['landmarks','normalizedLandmarks','imageLandmarks'])))return obj;
+  for(const v of obj){const found=findFrameArray(v);if(found.length)return found}
  }
-
- if(data && typeof data==="object"){
-  if(Array.isArray(data.worldLandmarks)||
-     Array.isArray(data.poseWorldLandmarks)){
-   return [data];
-  }
-
-  for(const key of Object.keys(data)){
-   const found=findFrames(data[key]);
-   if(found.length)return found;
-  }
+ if(obj&&typeof obj==='object'){
+  if(Array.isArray(obj.frames))return obj.frames;
+  for(const k of Object.keys(obj)){const found=findFrameArray(obj[k]);if(found.length)return found}
  }
-
  return [];
 }
-
-function getLandmarks(frame){
- return frame.worldLandmarks ||
-        frame.poseWorldLandmarks ||
-        [];
-}
-
-// Supports both {x,y,z} and [x,y,z] landmarks
-function readPoint(lm){
- if(Array.isArray(lm)){
-  return {
-   x:Number(lm[0])||0,
-   y:Number(lm[1])||0,
-   z:Number(lm[2])||0
-  };
- }
-
- return {
-  x:Number(lm.x)||0,
-  y:Number(lm.y)||0,
-  z:Number(lm.z)||0
- };
-}
-
-function showFrame(frame){
- const landmarks=getLandmarks(frame);
-
- if(!landmarks || landmarks.length<33){
-  status.textContent="This frame does not contain 33 landmarks.";
-  return;
- }
-
- const raw=landmarks.slice(0,33).map(readPoint);
-
- // Automatically fit the skeleton to the screen
- const xs=raw.map(p=>p.x);
- const ys=raw.map(p=>p.y);
-
- const minX=Math.min(...xs);
- const maxX=Math.max(...xs);
- const minY=Math.min(...ys);
- const maxY=Math.max(...ys);
-
- const width=Math.max(maxX-minX,0.001);
- const height=Math.max(maxY-minY,0.001);
- const scale=4.2/Math.max(width,height);
-
- const centerX=(minX+maxX)/2;
- const centerY=(minY+maxY)/2;
-
- const points=raw.map(p=>new THREE.Vector3(
-  (p.x-centerX)*scale,
-  -(p.y-centerY)*scale,
-  p.z*scale
- ));
-
- joints.forEach((joint,i)=>{
-  joint.position.copy(points[i]);
-  joint.visible=true;
- });
-
- connections.forEach((pair,i)=>{
-  const a=points[pair[0]];
-  const b=points[pair[1]];
-  const bone=bones[i];
-
-  const direction=new THREE.Vector3().subVectors(b,a);
-  const length=direction.length();
-
-  bone.visible=length>0.001;
-
-  if(bone.visible){
-   bone.position.copy(a).add(b).multiplyScalar(0.5);
-   bone.scale.set(1,length,1);
-   bone.quaternion.setFromUnitVectors(
-    new THREE.Vector3(0,1,0),
-    direction.normalize()
-   );
-  }
+function fitAndConvert(raw,useWorld){
+ const clean=raw.map(p=>point3(p));
+ const valid=clean.filter(p=>p&&p.slice(0,3).every(Number.isFinite)&&p[3]>=.15);
+ if(valid.length<5)throw Error('Only '+valid.length+' usable landmarks were found in this frame.');
+ const xs=valid.map(p=>p[0]),ys=valid.map(p=>p[1]),zs=valid.map(p=>p[2]);
+ const minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys),minZ=Math.min(...zs),maxZ=Math.max(...zs);
+ const cx=(minX+maxX)/2,cy=(minY+maxY)/2,cz=(minZ+maxZ)/2;
+ const height=Math.max(maxY-minY,.01),scale=useWorld?1.65/height:1.65/height;
+ return clean.map(p=>{
+  if(!p||!p.slice(0,3).every(Number.isFinite)||p[3]<.15)return null;
+  // MediaPipe world coordinates use +Y up; normalized image coordinates use +Y down.
+  return new THREE.Vector3((p[0]-cx)*scale,(useWorld?-(p[1]-cy):-(p[1]-cy))*scale,(p[2]-cz)*scale);
  });
 }
-
-// Load JSON
-document.getElementById("file").addEventListener("change",async e=>{
- const file=e.target.files[0];
- if(!file)return;
-
- playing=false;
- status.textContent="Reading motion file...";
-
+function parseMotion(data){
+ const arr=findFrameArray(data);
+ if(!arr.length)throw Error('Could not find a frames array containing pose landmarks.');
+ const result=[];
+ for(let i=0;i<arr.length;i++){
+  const f=arr[i];
+  const world=getArray(f,['worldLandmarks','world_landmarks','poseWorldLandmarks','world']);
+  const image=getArray(f,['landmarks','normalizedLandmarks','imageLandmarks']);
+  const raw=world||image;
+  if(!raw){result.push(null);continue}
+  try{result.push(fitAndConvert(raw,!!world))}catch{result.push(null)}
+ }
+ const good=result.filter(Boolean);
+ if(!good.length)throw Error('Frames were found, but none contained at least five usable landmarks. Check that this is the Stage 2 motion JSON.');
+ return {arr,frames:result};
+}
+function renderFrame(i){
+ const pts=frames[i];if(!pts)return;
+ for(let j=0;j<33;j++){const p=pts[j];joints[j].visible=!!p;if(p)joints[j].position.copy(p)}
+ links.forEach(([a,b],k)=>{
+  const A=pts[a],B=pts[b],bone=bones[k];
+  if(!A||!B){bone.visible=false;return}
+  vA.copy(A);vB.copy(B);const d=vB.sub(vA),len=d.length();
+  bone.visible=len>.0001;
+  if(bone.visible){bone.position.copy(A).add(B).multiplyScalar(.5);bone.scale.set(1,len,1);bone.quaternion.setFromUnitVectors(up,d.normalize())}
+ });
+ $('timeline').value=i;
+ const count=pts.filter(Boolean).length;
+ readout.textContent=`Frame ${i+1}/${frames.length} · ${count}/33 visible landmarks`;
+}
+function tick(now){
+ requestAnimationFrame(tick);
+ if(playing&&frames.length&&now-last>33){
+  const step=Math.max(1,Math.round((now-last)/33*Number($('speed').value)));
+  frameIndex=Math.min(frames.length-1,frameIndex+step);
+  while(!frames[frameIndex]&&frameIndex<frames.length-1)frameIndex++;
+  renderFrame(frameIndex);last=now;
+  if(frameIndex>=frames.length-1){playing=false;$('play').textContent='▶ Play'}
+ }
+ controls.update();renderer.render(scene,camera);
+}
+requestAnimationFrame(tick);
+$('file').addEventListener('change',async e=>{
+ const file=e.target.files?.[0];if(!file)return;
+ playing=false;$('play').textContent='▶ Play';status.textContent='Reading '+file.name+'…';
  try{
-  const data=JSON.parse(await file.text());
-  frames=findFrames(data);
-
-  if(!frames.length){
-   status.textContent="No supported pose landmarks found in this JSON.";
-   return;
-  }
-
-  frameIndex=0;
-  showFrame(frames[0]);
-
-  status.textContent=
-   "Loaded "+frames.length+" motion frames. Press Play.";
-
- }catch(error){
-  console.error(error);
-  status.textContent="Could not read the JSON file.";
- }
+  const data=JSON.parse(await file.text()),parsed=parseMotion(data);
+  frames=parsed.frames;frameIndex=0;
+  const good=frames.filter(Boolean).length;
+  $('play').disabled=false;$('restart').disabled=false;$('timeline').disabled=false;
+  $('timeline').max=frames.length-1;$('timeline').value=0;
+  const first=frames.find(Boolean);const all=first.filter(Boolean);
+  // Camera and floor are framed around the detected pose, independent of camera distance in source.
+  controls.target.set(0,0,0);camera.position.set(0,0,3.2);controls.update();
+  renderFrame(0);
+  status.textContent=`Loaded ${frames.length} frames; ${good} contain usable pose landmarks.`;
+  if(!frames[0]){frameIndex=frames.findIndex(Boolean);renderFrame(frameIndex)}
+ }catch(err){frames=[];$('play').disabled=$('restart').disabled=$('timeline').disabled=true;status.textContent='Could not load motion: '+err.message}
+ e.target.value='';
 });
-
-// Playback controls
-document.getElementById("play").onclick=()=>{
- if(!frames.length){
-  status.textContent="Choose a motion JSON first.";
-  return;
- }
- playing=true;
- status.textContent="Playing motion...";
-};
-
-document.getElementById("pause").onclick=()=>{
- playing=false;
- status.textContent="Motion paused.";
-};
-
-document.getElementById("restart").onclick=()=>{
- if(!frames.length)return;
- frameIndex=0;
- showFrame(frames[0]);
- playing=false;
- status.textContent="Restarted at first frame.";
-};
-
-// Animation loop
-function animate(time){
- requestAnimationFrame(animate);
-
- if(playing && frames.length && time-lastTime>33){
-  showFrame(frames[frameIndex]);
-  frameIndex=(frameIndex+1)%frames.length;
-  lastTime=time;
- }
-
- renderer.render(scene,camera);
-}
-
-animate(0);
+$('play').onclick=()=>{if(!frames.length)return;if(frameIndex>=frames.length-1)frameIndex=0;playing=!playing;last=performance.now();$('play').textContent=playing?'Ⅱ Pause':'▶ Play'};
+$('restart').onclick=()=>{playing=false;frameIndex=frames.findIndex(Boolean);renderFrame(frameIndex);$('play').textContent='▶ Play'};
+$('timeline').addEventListener('input',e=>{playing=false;frameIndex=Number(e.target.value);if(frames[frameIndex])renderFrame(frameIndex);$('play').textContent='▶ Play'});
 </script>
-</body>
-</html>
+</body></html>
