@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pocket Mocap</title>
+<style>
+:root{--bg:#e9eef2;--ink:#14222e;--panel:#fff;--line:#b8c5cf;--go:#1646c4}
+@media(prefers-color-scheme:dark){:root{--bg:#101a22;--ink:#e6eef4;--panel:#1a2731;--line:#3a4d5b;--go:#4677f0}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:640px;padding:16px;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+h1{margin:0 0 4px;font-size:1.6rem}
+label{display:block;margin:12px 0 4px}
+input[type=file],select,button{width:100%;min-height:48px;font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px}
+button{margin-top:10px;background:var(--go);border-color:var(--go);color:#fff;font-weight:600}
+button:disabled{opacity:.4}
+#stage{position:relative;margin-top:14px;background:#000}
+#stage.empty{display:none}
+video,canvas{display:block;width:100%;height:auto}
+canvas{position:absolute;inset:0;height:100%;pointer-events:none}
+progress{width:100%;margin-top:10px}
+#status{overflow-wrap:anywhere}
+.check{display:flex;gap:10px;align-items:center}
+</style>
+</head>
+<body>
+<h1>Pocket Mocap</h1>
+<div>Turn a video of one person into pose data. Your video stays on this phone.</div>
+
+<label for="file">Reference video (MP4)</label>
+<input id="file" type="file" accept="video/mp4,video/*">
+<label for="model">Model</label>
+<select id="model">
+  <option value="lite">Lite (fastest)</option>
+  <option value="full" selected>Full (balanced)</option>
+  <option value="heavy">Heavy (most accurate, slow)</option>
+</select>
+<label for="fps">Samples per second</label>
+<select id="fps"><option>10</option><option selected>15</option><option>24</option><option>30</option></select>
+
+<button id="run" disabled>Track motion</button>
+<button id="stop" hidden>Stop and keep tracked frames</button>
+<progress id="bar" value="0" max="1" hidden></progress>
+<div id="status" role="status">Starting… If this stays, open the page from your GitHub Pages https:// link in Chrome.</div>
+
+<div id="stage" class="empty">
+  <video id="video" controls playsinline muted preload="auto"></video>
+  <canvas id="overlay"></canvas>
+</div>
+<label class="check"><input id="only" type="checkbox"> Show skeleton only</label>
+<button id="save" disabled>Export JSON</button>
+
+<script type="module">
+const VERSION = '0.10.14';
+const CDN = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VERSION}`;
+const NAMES = ('nose left_eye_inner left_eye left_eye_outer right_eye_inner right_eye right_eye_outer left_ear right_ear mouth_left mouth_right left_shoulder right_shoulder left_elbow right_elbow left_wrist right_wrist left_pinky right_pinky left_index right_index left_thumb right_thumb left_hip right_hip left_knee right_knee left_ankle right_ankle left_heel right_heel left_foot_index right_foot_index').split(' ');
+const $ = id => document.getElementById(id);
+const video = $('video'), canvas = $('overlay'), ctx = canvas.getContext('2d');
+let data = null, fileName = '', busy = false, cancel = false, links = [];
+const say = text => $('status').textContent = text;
+
+say(location.protocol === 'https:' && !/claude/.test(location.hostname)
+  ? 'Choose a video to begin. (Version 2)'
+  : 'Open this app from your GitHub Pages https:// link. Model downloads may fail here.');
+
+$('file').onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  data = null; fileName = f.name;
+  $('save').disabled = $('run').disabled = true;
+  URL.revokeObjectURL(video.src);
+  video.src = URL.createObjectURL(f);
+  $('stage').classList.remove('empty');
+  say('Loading video…');
+};
+video.onloadeddata = () => {
+  canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+  if (!busy) { $('run').disabled = false; say(`Ready: ${video.duration.toFixed(1)} s, ${video.videoWidth}×${video.videoHeight}.`); }
+};
+video.onerror = () => say('This video can’t be played. Convert it to H.264 MP4 and choose it again.');
+
+function seek(t) {
+  return new Promise((resolve, reject) => {
+    if (Math.abs(video.currentTime - t) < 0.001 && !video.seeking) return resolve();
+    const timer = setTimeout(() => reject(new Error('Video seeking timed out. Keep this tab open and try a shorter clip.')), 10000);
+    video.addEventListener('seeked', () => { clearTimeout(timer); resolve(); }, { once: true });
+    video.currentTime = t;
+  });
+}
+
+// Download one file, naming it and its address if anything goes wrong
+async function getFile(url, label) {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(180000) });
+    if (!res.ok) throw new Error(`server answered HTTP ${res.status}`);
+    const total = +res.headers.get('content-length') || 0;
+    const reader = res.body.getReader(), parts = [];
+    let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value); got += value.length;
+      const mb = (got / 1048576).toFixed(1);
+      say(total && got <= total ? `Downloading ${label}: ${Math.round(got / total * 100)}%` : `Downloading ${label}: ${mb} MB`);
+    }
+    return new Uint8Array(await new Blob(parts).arrayBuffer());
+  } catch (err) {
+    throw new Error(`Could not download the ${label} (${err.message}). Address: ${url}`);
+  }
+}
+
+async function getModel(model) {
+  const name = `pose_landmarker_${model}`;
+  const repo = `MediaPipe-PoseLandmarker-${model[0].toUpperCase() + model.slice(1)}`;
+  const urls = [
+    `https://huggingface.co/litert-community/${repo}/resolve/main/${name}.task`,
+    `https://storage.googleapis.com/mediapipe-models/pose_landmarker/${name}/float16/1/${name}.task`
+  ];
+  const errors = [];
+  for (const url of urls) {
+    try { return await getFile(url, `${model} model`); }
+    catch (err) { errors.push(err.message); }
+  }
+  throw new Error(errors.join(' | '));
+}
+
+async function createLandmarker(model) {
+  let lib;
+  try { lib = await import(`${CDN}/vision_bundle.mjs`); }
+  catch (err) { throw new Error(`Could not load the MediaPipe library (${err.message}). Address: ${CDN}/vision_bundle.mjs`); }
+  const { PoseLandmarker, FilesetResolver } = lib;
+  links = PoseLandmarker.POSE_CONNECTIONS;
+  const files = await FilesetResolver.forVisionTasks(`${CDN}/wasm`);
+  await getFile(files.wasmLoaderPath, 'WASM loader');
+  await getFile(files.wasmBinaryPath, 'WASM engine');
+  const buffer = await getModel(model);
+  say('Starting the pose model…');
+  const create = delegate => PoseLandmarker.createFromOptions(files, {
+    baseOptions: { delegate, modelAssetBuffer: buffer.slice() },
+    runningMode: 'VIDEO', numPoses: 1
+  });
+  try { return await create('GPU'); }
+  catch {
+    try { return await create('CPU'); }
+    catch (err) { throw new Error(`The model downloaded but could not start (${err.message}). Try Lite, or update Chrome.`); }
+  }
+}
+
+const pack = list => list.map(p => [p.x, p.y, p.z, p.visibility ?? 0].map(n => +n.toFixed(5)));
+
+function draw(frame) {
+  const w = canvas.width, h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  if ($('only').checked) { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h); }
+  if (!frame?.detected) return;
+  const p = frame.landmarks, size = Math.max(w, h) / 200;
+  ctx.lineWidth = size; ctx.strokeStyle = '#ffd400';
+  for (const { start, end } of links) {
+    if (p[start][3] < 0.5 || p[end][3] < 0.5) continue;
+    ctx.beginPath(); ctx.moveTo(p[start][0] * w, p[start][1] * h); ctx.lineTo(p[end][0] * w, p[end][1] * h); ctx.stroke();
+  }
+  p.forEach((q, i) => {
+    if (q[3] < 0.5) return;
+    ctx.fillStyle = i < 11 ? '#fff' : i % 2 ? '#00d9ff' : '#ff4fa3';
+    ctx.beginPath(); ctx.arc(q[0] * w, q[1] * h, size, 0, 7); ctx.fill();
+  });
+}
+
+$('run').onclick = async () => {
+  busy = true; cancel = false; data = null;
+  for (const id of ['run', 'file', 'model', 'fps', 'save']) $(id).disabled = true;
+  let landmarker, lock;
+  try {
+    say('Downloading the pose model (first run needs internet)…');
+    const model = $('model').value, fps = +$('fps').value;
+    landmarker = await createLandmarker(model);
+    lock = await navigator.wakeLock?.request('screen').catch(() => null);
+    video.pause(); video.controls = false;
+    $('stop').hidden = $('bar').hidden = false;
+    data = {
+      format: 'pocket-mocap', version: 1,
+      source: { file: fileName, width: video.videoWidth, height: video.videoHeight, duration: video.duration },
+      model, sampleFps: fps,
+      landmarkFields: ['x', 'y', 'z', 'visibility'], landmarkNames: NAMES,
+      frames: []
+    };
+    const total = Math.max(1, Math.floor(video.duration * fps));
+    for (let i = 0; i < total && !cancel; i++) {
+      const time = i / fps;
+      await seek(time);
+      const r = landmarker.detectForVideo(video, Math.round(time * 1000) + 1);
+      const found = r.landmarks.length > 0;
+      const frame = { frame: i, time: +time.toFixed(4), detected: found,
+        landmarks: found ? pack(r.landmarks[0]) : [],
+        worldLandmarks: found ? pack(r.worldLandmarks[0]) : [] };
+      data.frames.push(frame);
+      draw(frame);
+      $('bar').value = (i + 1) / total;
+      say(`Tracking frame ${i + 1} of ${total}`);
+      await new Promise(requestAnimationFrame);
+    }
+    const hits = data.frames.filter(f => f.detected).length;
+    say(`Done. Person found in ${hits} of ${data.frames.length} frames. Press play to check.`);
+    await seek(0);
+  } catch (err) {
+    say(`Tracking failed: ${err.message || err}`);
+  } finally {
+    landmarker?.close(); lock?.release();
+    busy = false; video.controls = true;
+    $('stop').hidden = $('bar').hidden = true;
+    for (const id of ['run', 'file', 'model', 'fps']) $(id).disabled = false;
+    $('save').disabled = !data?.frames.length;
+  }
+};
+$('stop').onclick = () => cancel = true;
+
+(function loop() {
+  if (!busy && data) {
+    // Nearest tracked sample; nothing is drawn past a stopped run
+    draw(data.frames[Math.round(video.currentTime * data.sampleFps)]);
+  }
+  requestAnimationFrame(loop);
+})();
+
+$('save').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+  a.download = fileName.replace(/\.[^.]+$/, '') + '-motion.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+};
+</script>
+</body>
+</html>
