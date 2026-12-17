@@ -1,0 +1,179 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pocket Mocap Stage 3</title>
+<style>
+body{margin:0;background:#10131b;color:white;font-family:Arial;text-align:center}
+header{padding:14px;background:#202638}
+button,input{margin:8px;padding:12px;border-radius:8px}
+#view{width:100%;height:65vh;display:block}
+#status{padding:12px;color:#9ee7b2}
+</style>
+</head>
+<body>
+<header>
+<h2>Pocket Mocap — Stage 3</h2>
+<p>3D Motion Mannequin</p>
+<input type="file" id="file" accept=".json,application/json">
+<br>
+<button id="play">Play</button>
+<button id="pause">Pause</button>
+</header>
+<div id="status">Choose your original Stage 2 motion JSON.</div>
+<div id="view"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r160/three.min.js"></script>
+<script>
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x10131b);
+
+const camera=new THREE.PerspectiveCamera(45,1,0.1,100);
+camera.position.set(0,1.5,7);
+camera.lookAt(0,0,0);
+
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+document.getElementById("view").appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xffffff,0x555577,2));
+const light=new THREE.DirectionalLight(0xffffff,2);
+light.position.set(3,5,6);
+scene.add(light);
+
+const floor=new THREE.GridHelper(8,16,0x445577,0x263044);
+floor.position.y=-2.2;
+scene.add(floor);
+
+const joints=[];
+for(let i=0;i<33;i++){
+ const mesh=new THREE.Mesh(
+  new THREE.SphereGeometry(0.065,12,12),
+  new THREE.MeshStandardMaterial({color:0x55c8ff})
+ );
+ scene.add(mesh);
+ joints.push(mesh);
+}
+
+const connections=[
+[11,12],[11,13],[13,15],[12,14],[14,16],
+[11,23],[12,24],[23,24],
+[23,25],[25,27],[27,29],[27,31],
+[24,26],[26,28],[28,30],[28,32],
+[11,0],[12,0],[0,1],[0,4]
+];
+
+const bones=[];
+connections.forEach(()=>{
+ const mesh=new THREE.Mesh(
+  new THREE.CylinderGeometry(0.035,0.035,1,8),
+  new THREE.MeshStandardMaterial({color:0xe8bd91})
+ );
+ scene.add(mesh);
+ bones.push(mesh);
+});
+
+function resize(){
+ const w=document.getElementById("view").clientWidth;
+ const h=document.getElementById("view").clientHeight;
+ camera.aspect=w/h;
+ camera.updateProjectionMatrix();
+ renderer.setSize(w,h);
+}
+window.addEventListener("resize",resize);
+resize();
+
+let frames=[];
+let frameIndex=0;
+let playing=false;
+let lastTime=0;
+
+function findFrames(data){
+ if(Array.isArray(data)){
+  if(data.length && data.some(f=>f && Array.isArray(f.worldLandmarks))) return data;
+  for(const item of data){
+   const found=findFrames(item);
+   if(found.length)return found;
+  }
+ }
+ if(data && typeof data==="object"){
+  if(Array.isArray(data.worldLandmarks))return [data];
+  for(const key of Object.keys(data)){
+   const found=findFrames(data[key]);
+   if(found.length)return found;
+  }
+ }
+ return [];
+}
+
+function pointFor(lm){
+ return new THREE.Vector3(
+  (lm.x||0)*-3,
+  (0.5-(lm.y||0))*3,
+  (lm.z||0)*-3
+ );
+}
+
+function showFrame(frame){
+ const landmarks=frame.worldLandmarks;
+ if(!landmarks || landmarks.length<33)return;
+
+ const points=landmarks.map(pointFor);
+
+ joints.forEach((joint,i)=>{
+  joint.visible=!!points[i];
+  if(points[i])joint.position.copy(points[i]);
+ });
+
+ connections.forEach((pair,i)=>{
+  const a=points[pair[0]],b=points[pair[1]];
+  const bone=bones[i];
+  if(!a||!b){bone.visible=false;return;}
+  bone.visible=true;
+  const direction=new THREE.Vector3().subVectors(b,a);
+  bone.position.copy(a).add(b).multiplyScalar(0.5);
+  bone.scale.set(1,direction.length(),1);
+  bone.quaternion.setFromUnitVectors(
+   new THREE.Vector3(0,1,0),direction.normalize()
+  );
+ });
+}
+
+document.getElementById("file").addEventListener("change",async e=>{
+ const file=e.target.files[0];
+ if(!file)return;
+ try{
+  const data=JSON.parse(await file.text());
+  frames=findFrames(data);
+  if(!frames.length){
+   document.getElementById("status").textContent=
+    "No worldLandmarks found. Please choose the original motion JSON.";
+   return;
+  }
+  frameIndex=0;
+  showFrame(frames[0]);
+  document.getElementById("status").textContent=
+   "Loaded "+frames.length+" motion frames. Press Play.";
+ }catch(err){
+  document.getElementById("status").textContent="Could not read this JSON file.";
+ }
+});
+
+document.getElementById("play").onclick=()=>playing=frames.length>0;
+document.getElementById("pause").onclick=()=>playing=false;
+
+function animate(time){
+ requestAnimationFrame(animate);
+ if(playing && frames.length && time-lastTime>33){
+  showFrame(frames[frameIndex]);
+  frameIndex=(frameIndex+1)%frames.length;
+  lastTime=time;
+ }
+ renderer.render(scene,camera);
+}
+animate(0);
+</script>
+</body>
+</html>
