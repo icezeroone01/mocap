@@ -95,7 +95,7 @@ const body={
 };
 const bodyMeshes=Object.values(body);bodyMeshes.forEach(m=>m.visible=false);
 function mid(a,b){return a&&b?a.clone().add(b).multiplyScalar(.5):null}
-function segment(mesh,a,b,rScale=1){if(!a||!b){mesh.visible=false;return}const d=b.clone().sub(a),len=d.length();if(len<.001){mesh.visible=false;return}mesh.visible=true;mesh.position.copy(a).add(b).multiplyScalar(.5);mesh.quaternion.setFromUnitVectors(up,d.normalize());mesh.scale.set(rScale,rScale,len)}
+function segment(mesh,a,b,rScale=1){if(!a||!b){mesh.visible=false;return}const d=b.clone().sub(a),len=d.length();if(len<.001){mesh.visible=false;return}mesh.visible=true;mesh.position.copy(a).add(b).multiplyScalar(.5);mesh.quaternion.setFromUnitVectors(up,d.normalize());mesh.scale.set(rScale,len,rScale)}
 function ellipsoid(mesh,a,b,rx,rz){if(!a||!b){mesh.visible=false;return}const d=b.clone().sub(a),len=d.length();if(len<.001){mesh.visible=false;return}mesh.visible=true;mesh.position.copy(a).add(b).multiplyScalar(.5);mesh.quaternion.setFromUnitVectors(up,d.normalize());mesh.scale.set(rx,len*.62,rz)}
 function updateBody(pts){
  const L=i=>pts[i]||null;
@@ -150,35 +150,76 @@ function findFrameArray(obj){
  }
  return [];
 }
-function fitAndConvert(raw,useWorld){
- const clean=raw.map(p=>point3(p));
- const valid=clean.filter(p=>p&&p.slice(0,3).every(Number.isFinite)&&p[3]>=.15);
- if(valid.length<5)throw Error('Only '+valid.length+' usable landmarks were found in this frame.');
- const xs=valid.map(p=>p[0]),ys=valid.map(p=>p[1]),zs=valid.map(p=>p[2]);
- const minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys),minZ=Math.min(...zs),maxZ=Math.max(...zs);
- const cx=(minX+maxX)/2,cy=(minY+maxY)/2,cz=(minZ+maxZ)/2;
- const height=Math.max(maxY-minY,.01),scale=useWorld?1.65/height:1.65/height;
- return clean.map(p=>{
-  if(!p||!p.slice(0,3).every(Number.isFinite)||p[3]<.15)return null;
-  // MediaPipe world coordinates use +Y up; normalized image coordinates use +Y down.
-  return new THREE.Vector3((p[0]-cx)*scale,(useWorld?-(p[1]-cy):-(p[1]-cy))*scale,(p[2]-cz)*scale);
- });
+function pointIsUsable(p){
+ return !!p && p.slice(0,3).every(Number.isFinite) && p[3]>=.15;
+}
+function interpolateFrames(rawFrames){
+ const out=rawFrames.map(f=>f?f.map(p=>p&&pointIsUsable(p)?p:null):null);
+ // Interpolate missing whole frames and individual low-confidence landmarks.
+ for(let i=0;i<out.length;i++){
+  if(!out[i]) out[i]=Array.from({length:33},()=>null);
+  for(let j=0;j<33;j++){
+   if(pointIsUsable(out[i][j])) continue;
+   let a=i-1,b=i+1;
+   while(a>=0 && !pointIsUsable(out[a]?.[j])) a--;
+   while(b<out.length && !pointIsUsable(out[b]?.[j])) b++;
+   if(a>=0 && b<out.length){
+    const t=(i-a)/(b-a),pa=out[a][j],pb=out[b][j];
+    out[i][j]=[0,1,2].map(k=>pa[k]+(pb[k]-pa[k])*t).concat(Math.min(pa[3],pb[3]));
+   }else if(a>=0) out[i][j]=out[a][j].slice();
+   else if(b<out.length) out[i][j]=out[b][j].slice();
+  }
+ }
+ return out;
 }
 function parseMotion(data){
  const arr=findFrameArray(data);
  if(!arr.length)throw Error('Could not find a frames array containing pose landmarks.');
- const result=[];
- for(let i=0;i<arr.length;i++){
-  const f=arr[i];
-  const world=getArray(f,['worldLandmarks','world_landmarks','poseWorldLandmarks','world']);
+ const rawFrames=[], modes=[];
+ for(const f of arr){
+  // Prefer normalized image landmarks: these preserve the actual screen-space
+  // movement of the person. Fall back to world landmarks if image data is absent.
   const image=getArray(f,['landmarks','normalizedLandmarks','imageLandmarks']);
-  const raw=world||image;
-  if(!raw){result.push(null);continue}
-  try{result.push(fitAndConvert(raw,!!world))}catch{result.push(null)}
+  const world=getArray(f,['worldLandmarks','world_landmarks','poseWorldLandmarks','world']);
+  const raw=image||world;
+  if(!raw){rawFrames.push(null);modes.push(null);continue}
+  const clean=raw.slice(0,33).map(point3);
+  const valid=clean.filter(pointIsUsable);
+  rawFrames.push(valid.length>=5?clean:null);
+  modes.push(image?'image':'world');
  }
- const good=result.filter(Boolean);
+ const good=rawFrames.filter(Boolean);
  if(!good.length)throw Error('Frames were found, but none contained at least five usable landmarks. Check that this is the Stage 2 motion JSON.');
- return {arr,frames:result};
+ const useImage=modes.includes('image');
+ // Use one scale and one centre for the entire clip. Per-frame fitting would
+ // cancel body translation and make the character appear to barely move.
+ const all=[];
+ rawFrames.forEach((frame,i)=>{
+  if(!frame || (useImage && modes[i]!=='image')) return;
+  frame.forEach(p=>{if(pointIsUsable(p))all.push(p)});
+ });
+ // If the clip only has world landmarks, use those consistently.
+ if(!all.length){
+  rawFrames.forEach((frame,i)=>{if(frame)frame.forEach(p=>{if(pointIsUsable(p))all.push(p)})});
+ }
+ const xs=all.map(p=>p[0]),ys=all.map(p=>p[1]),zs=all.map(p=>p[2]);
+ const minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys),minZ=Math.min(...zs),maxZ=Math.max(...zs);
+ const cx=(minX+maxX)/2,cy=(minY+maxY)/2,cz=(minZ+maxZ)/2;
+ const height=Math.max(maxY-minY,.01),scale=1.65/height;
+ const converted=rawFrames.map((frame,i)=>{
+  if(!frame)return null;
+  const isImage=modes[i]==='image';
+  return frame.map(p=>{
+   if(!pointIsUsable(p))return null;
+   // Image coordinates: +Y points down. World coordinates: +Y points up.
+   const x=(p[0]-cx)*scale;
+   const y=(isImage?-(p[1]-cy):(p[1]-cy))*scale;
+   const z=(isImage?-(p[2]-cz):(p[2]-cz))*scale;
+   return new THREE.Vector3(x,y,z);
+  });
+ });
+ const filled=interpolateFrames(converted);
+ return {arr,frames:filled,detected:good.length};
 }
 function renderFrame(i){
  const pts=frames[i];if(!pts)return;
@@ -222,7 +263,7 @@ $('file').addEventListener('change',async e=>{
   // Camera and floor are framed around the detected pose, independent of camera distance in source.
   controls.target.set(0,0,0);camera.position.set(0,0,3.2);controls.update();
   renderFrame(0);
-  status.textContent=`Loaded ${frames.length} frames; ${good} contain usable pose landmarks.`;
+  status.textContent=`Loaded ${frames.length} frames; ${good} contain detected poses. Missing frames/landmarks were interpolated.`;
   if(!frames[0]){frameIndex=frames.findIndex(Boolean);renderFrame(frameIndex)}
  }catch(err){frames=[];$('play').disabled=$('restart').disabled=$('timeline').disabled=true;status.textContent='Could not load motion: '+err.message}
  e.target.value='';
