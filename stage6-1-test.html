@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101923">
+<title>Pocket Mocap — Stage 6.1</title>
+<style>
+:root{color-scheme:dark;--bg:#101923;--panel:#192633;--line:#344656;--ink:#edf4f8;--muted:#a9bac7;--accent:#72a8ff;--warn:#f3c66b;--ok:#7ed6ae}
+*{box-sizing:border-box}body{margin:0 auto;max-width:760px;padding:18px;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+h1{font-size:1.65rem;margin:0}h2{font-size:1.1rem;margin:0 0 8px}.sub,.hint{color:var(--muted);font-size:.92rem}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:15px;margin:14px 0}
+label{display:block;font-weight:600;margin:12px 0 5px}
+input[type=file],input[type=url],select,button{width:100%;min-height:46px;border:1px solid var(--line);border-radius:9px;padding:10px;background:#0f1922;color:var(--ink);font:inherit}
+button{background:var(--accent);border-color:var(--accent);color:#071321;font-weight:700;margin-top:12px}
+button:disabled{opacity:.45}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.preview{width:100%;max-height:240px;object-fit:contain;background:#0b1117;border-radius:8px;margin-top:8px}
+video{width:100%;max-height:320px;background:#000;margin-top:8px}
+.status{padding:10px;border-radius:9px;background:#0d1720;overflow-wrap:anywhere}.warn{color:var(--warn)}.ok{color:var(--ok)}
+.check{display:flex;gap:9px;align-items:flex-start;font-weight:400}.check input{margin-top:6px}
+.small{font-size:.82rem;color:var(--muted)}
+@media(max-width:520px){.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><div class="sub">POCKET MOCAP / EXPERIMENTAL</div><h1>Stage 6.1 — Garment-aware replacement</h1><p class="sub">Android is the controller. Video analysis and try-on inference are intended to run in the cloud.</p></header>
+
+<section class="panel">
+<h2>1. Source video</h2>
+<label for="videoFile">Choose the original video</label><input id="videoFile" type="file" accept="video/*">
+<video id="videoPreview" controls playsinline hidden></video>
+<div id="videoInfo" class="hint">Choose a short test clip first. Keep the original video private until you decide to upload it to a cloud service.</div>
+</section>
+
+<section class="panel">
+<h2>2. Garment references</h2>
+<div class="grid">
+<div><label for="front">Front view (required)</label><input id="front" type="file" accept="image/*"><img id="frontPreview" class="preview" hidden alt="Front garment preview"></div>
+<div><label for="side">Side view (optional)</label><input id="side" type="file" accept="image/*"><img id="sidePreview" class="preview" hidden alt="Side garment preview"></div>
+<div><label for="back">Back view (optional)</label><input id="back" type="file" accept="image/*"><img id="backPreview" class="preview" hidden alt="Back garment preview"></div>
+<div><label for="motion">Stage 5 motion JSON (optional)</label><input id="motion" type="file" accept=".json,application/json"><div id="motionInfo" class="small">Adds motion landmarks as reference. The cloud model still needs its own garment/person preprocessing.</div></div>
+</div>
+<label for="view">Garment reference to prioritize</label>
+<select id="view"><option value="front">Front</option><option value="side">Side</option><option value="back">Back</option></select>
+</section>
+
+<section class="panel">
+<h2>3. Cloud AI connection</h2>
+<p class="hint">The cloud worker is not connected yet. This page will not upload anything until a cloud endpoint is configured and you press the processing button.</p>
+<label for="space">Hugging Face Space URL</label>
+<input id="space" type="url" placeholder="https://your-name-your-space.hf.space">
+<div class="small">Use the public Space URL for the dedicated Pocket Mocap worker. Do not paste an access token here.</div>
+<label class="check"><input id="consent" type="checkbox"><span>I understand that processing sends my selected video, garment images and optional motion JSON to the cloud worker.</span></label>
+<button id="run" disabled>Connect and process</button>
+<div id="status" class="status" role="status" aria-live="polite">Waiting for files and a cloud Space URL.</div>
+</section>
+
+<section class="panel">
+<h2>What this stage is meant to do</h2>
+<ul>
+<li>Identify the shirt region separately from skin, arms, hands and trousers.</li>
+<li>Use the garment references to guide replacement, not stretch a whole product photo over four pose points.</li>
+<li>Preserve the original scene and non-shirt regions as closely as the model permits.</li>
+<li>Process overlapping video chunks and check frame-to-frame consistency.</li>
+</ul>
+<p class="small warn">This page is the Android control and input-validation layer. It does not claim to perform AI replacement by itself. A compatible cloud Gradio worker must be deployed before processing can run.</p>
+</section>
+<script>
+const $=id=>document.getElementById(id);
+const files={video:null,front:null,side:null,back:null,motion:null};
+const urls=[];
+function preview(inputId,key,previewId){
+  $(inputId).addEventListener('change',()=>{
+    const f=$(inputId).files[0]||null;files[key]=f;
+    if(previewId){
+      const el=$(previewId);
+      if(el.dataset.url)URL.revokeObjectURL(el.dataset.url);
+      if(f){el.src=URL.createObjectURL(f);el.dataset.url=el.src;el.hidden=false;}
+      else{el.removeAttribute('src');el.hidden=true;}
+    }
+    validate();
+  });
+}
+preview('videoFile','video','videoPreview');
+preview('front','front','frontPreview');
+preview('side','side','sidePreview');
+preview('back','back','backPreview');
+preview('motion','motion',null);
+$('videoFile').addEventListener('change',()=>{
+ const f=files.video;
+ if(f){$('videoPreview').hidden=false;$('videoInfo').textContent=f.name+' · '+(f.size/1048576).toFixed(1)+' MB';}
+ else{$('videoPreview').hidden=true;$('videoInfo').textContent='Choose a short test clip first.';}
+});
+$('motion').addEventListener('change',async()=>{
+ const f=files.motion;
+ if(!f){$('motionInfo').textContent='Optional Stage 5 motion JSON.';return;}
+ try{
+  const j=JSON.parse(await f.text());
+  if(!Array.isArray(j.frames))throw new Error('No frames array found.');
+  $('motionInfo').textContent='Valid motion file · '+j.frames.length+' frames'+(j.format?' · '+j.format:'');
+ }catch(e){$('motionInfo').textContent='JSON check failed: '+e.message;files.motion=null;$('motion').value='';}
+ validate();
+});
+function validate(){
+ const ready=!!(files.video&&files.front&&$('space').value.trim()&&$('consent').checked);
+ $('run').disabled=!ready;
+}
+['space','consent','view'].forEach(id=>$(id).addEventListener('input',validate));
+$('consent').addEventListener('change',validate);
+$('run').addEventListener('click',async()=>{
+ const base=$('space').value.trim().replace(/\/$/,'');
+ if(!/^https:\/\//i.test(base)){setStatus('Enter a valid HTTPS Hugging Face Space URL.');return;}
+ if(!files.video||!files.front||!$('consent').checked)return;
+ setStatus('Checking cloud worker…');
+ $('run').disabled=true;
+ try{
+  const {Client,handle_file}=await import('https://cdn.jsdelivr.net/npm/@gradio/client@1.15.0/dist/index.min.js');
+  const client=await Client.connect(base);
+  setStatus('Uploading selected files to the cloud worker…');
+  const video=await handle_file(files.video);
+  const front=await handle_file(files.front);
+  const side=files.side?await handle_file(files.side):null;
+  const back=files.back?await handle_file(files.back):null;
+  const motion=files.motion?await handle_file(files.motion):null;
+  setStatus('Submitting job…');
+  const result=await client.predict('/tryon',{video,front_garment:front,side_garment:side,back_garment:back,motion_json:motion,preferred_view:$('view').value});
+  const out=result?.data?.[0];
+  if(typeof out==='string'&&/^https?:/.test(out)){
+    const a=document.createElement('a');a.href=out;a.target='_blank';a.rel='noopener';a.textContent='Open processed video';a.style.color='#9fc2ff';
+    $('status').replaceChildren(document.createTextNode('Worker returned a result: '),a);
+  }else setStatus('Worker responded, but its output did not match the expected video URL. Check the Space API output.');
+ }catch(e){
+  setStatus('Cloud worker unavailable or API mismatch: '+(e.message||e)+'. No replacement was generated. Check that the Space exposes a Gradio API named /tryon with the documented inputs.');
+ }finally{validate();}
+});
+function setStatus(s){$('status').textContent=s;}
+validate();
+</script>
+</body>
+</html>
