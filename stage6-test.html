@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pocket Mocap — Stage 6 Garment Preview</title>
+<style>
+:root{color-scheme:dark;--bg:#10131b;--panel:#1a2130;--line:#303b50;--text:#eef3fb;--muted:#aebbd0;--accent:#55b8ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,sans-serif}
+header{padding:16px;background:#202638;text-align:center}h1{font-size:20px;margin:0 0 4px}header p{margin:0;color:var(--muted)}
+main{max-width:1000px;margin:auto;padding:14px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}button,.filelabel{min-height:42px;padding:8px 12px;border-radius:8px;border:1px solid #42516b;background:#263249;color:#fff;font:inherit;cursor:pointer}
+input[type=file]{max-width:100%}input[type=range]{width:100%;accent-color:var(--accent)}.small{font-size:13px;color:var(--muted)}
+#stage{position:relative;background:#07090e;border-radius:10px;overflow:hidden;max-height:72vh}video{display:block;width:100%;max-height:72vh;object-fit:contain}canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#status{white-space:pre-wrap;color:#9ee7b2;min-height:36px;margin-top:8px}.warn{color:#ffd48a}
+@media(min-width:760px){main{padding:18px}.twocol{display:grid;grid-template-columns:1fr 1fr;gap:12px}}
+</style></head>
+<body>
+<header><h1>Pocket Mocap — Stage 6</h1><p>Experimental polo placement using your Stage 5 pose tracking</p></header>
+<main>
+<section class="panel">
+ <div class="row"><label>Reference video <input id="videoFile" type="file" accept="video/*"></label><label>Stage 5 tracking JSON <input id="jsonFile" type="file" accept=".json,application/json"></label></div>
+ <div class="row"><label>Beige polo image <input id="shirtFile" type="file" accept="image/*"></label></div>
+ <div id="status">Load the same reference video, its Stage 5 tracking JSON, and a clear polo product image.</div>
+ <div class="small">Best product image: front-facing, full shirt visible, plain or transparent background. A back-facing video needs a back-view polo image for the most convincing result.</div>
+</section>
+<section id="stage"><video id="video" controls playsinline muted></video><canvas id="overlay"></canvas></section>
+<section class="panel">
+ <div class="row"><button id="prev">Previous sample</button><button id="next">Next sample</button><button id="play">Play / pause</button><span class="small" id="frame">No tracking loaded</span></div>
+ <input id="timeline" type="range" min="0" max="0" value="0" disabled>
+ <div class="row"><label class="small">Garment opacity <span id="opval">95%</span><input id="opacity" type="range" min="20" max="100" value="95"></label><label class="small">Torso width <span id="wval">100%</span><input id="width" type="range" min="65" max="130" value="100"></label><label class="small">Torso height <span id="hval">100%</span><input id="height" type="range" min="65" max="135" value="100"></label></div>
+ <div class="row"><label class="small"><input id="skeleton" type="checkbox"> Show pose skeleton</label><label class="small"><input id="garment" type="checkbox" checked> Show polo overlay</label></div>
+</section>
+<section class="panel small">
+ <b>What this prototype does</b>
+ <p>It maps the uploaded polo image into a torso quadrilateral estimated from the Stage 5 shoulder and hip landmarks. It updates the placement at each analyzed sample. It does not yet understand fabric folds, lighting, body depth, collars, sleeves, or arm occlusion; this is a geometry test, not a finished AI virtual try-on.</p>
+ <p class="warn">Important: the Stage 5 silhouette mask is not a shirt mask. This page does not claim to isolate the original shirt. Inspect the result for alignment before we choose the next improvement.</p>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id),video=$('video'),canvas=$('overlay'),ctx=canvas.getContext('2d');
+let frames=[],shirt=null,videoUrl='',shirtUrl='',fps=10,sourceName='';
+const say=s=>$('status').textContent=s;
+function sizeCanvas(){if(!video.videoWidth)return;canvas.width=video.videoWidth;canvas.height=video.videoHeight;draw()}
+$('videoFile').onchange=e=>{const f=e.target.files[0];if(!f)return;URL.revokeObjectURL(videoUrl);videoUrl=URL.createObjectURL(f);video.src=videoUrl;sourceName=f.name;say('Video loaded. Now load the matching Stage 5 JSON and beige polo image.')};
+video.onloadedmetadata=()=>{sizeCanvas();say('Video ready: '+video.videoWidth+'×'+video.videoHeight+'.')};
+$('jsonFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const d=JSON.parse(await f.text());if(!Array.isArray(d.frames)||!d.frames.length||!d.source)throw Error('This does not look like a Stage 5 tracking export.');frames=d.frames;fps=+(d.sampling?.fps||10);$('timeline').max=frames.length-1;$('timeline').value=0;$('timeline').disabled=false;setFrame(0);say('Loaded '+frames.length+' tracked samples from '+(d.source.file||'the Stage 5 export')+'.')}catch(err){say('Could not read tracking JSON: '+err.message)}};
+$('shirtFile').onchange=e=>{const f=e.target.files[0];if(!f)return;URL.revokeObjectURL(shirtUrl);shirtUrl=URL.createObjectURL(f);shirt=new Image();shirt.onload=()=>{say('Polo image loaded ('+shirt.naturalWidth+'×'+shirt.naturalHeight+'). Scrub the timeline to preview placement.');draw()};shirt.onerror=()=>say('Could not load that image. Try PNG or JPG.');shirt.src=shirtUrl};
+function setFrame(i){if(!frames.length)return;i=Math.max(0,Math.min(frames.length-1,i));$('timeline').value=i;const f=frames[i];if(video.duration&&Number.isFinite(f.timeSec))video.currentTime=Math.min(f.timeSec,video.duration);else if(video.duration&&Number.isFinite(f.time))video.currentTime=Math.min(f.time,video.duration);$('frame').textContent='Sample '+(i+1)+' / '+frames.length+' · '+(f.timeSec??f.time??0).toFixed(2)+' s';draw()}
+$('timeline').oninput=()=>setFrame(+$('timeline').value);$('prev').onclick=()=>setFrame(+$('timeline').value-1);$('next').onclick=()=>setFrame(+$('timeline').value+1);$('play').onclick=()=>video.paused?video.play():video.pause();
+for(const id of ['opacity','width','height','skeleton','garment'])$(id).addEventListener('input',()=>{ $('opval').textContent=$('opacity').value+'%';$('wval').textContent=$('width').value+'%';$('hval').textContent=$('height').value+'%';draw()});
+video.addEventListener('timeupdate',()=>{if(!frames.length)return;const t=video.currentTime;let best=0,dist=Infinity;frames.forEach((f,i)=>{const ft=f.timeSec??f.time??i/fps,d=Math.abs(ft-t);if(d<dist){dist=d;best=i}});if(+$('timeline').value!==best){$('timeline').value=best;$('frame').textContent='Sample '+(best+1)+' / '+frames.length+' · '+t.toFixed(2)+' s';draw()}});
+function current(){return frames[+$('timeline').value]||null}
+function draw(){if(!canvas.width||!canvas.height)return;const w=canvas.width,h=canvas.height;ctx.clearRect(0,0,w,h);const f=current();if(!f)return;const p=f.landmarks||[];if($('skeleton').checked&&p.length){const edges=[[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24]];ctx.strokeStyle='#ffdf4d';ctx.lineWidth=Math.max(2,w/500);edges.forEach(([a,b])=>{if(!p[a]||!p[b])return;ctx.beginPath();ctx.moveTo(p[a][0]*w,p[a][1]*h);ctx.lineTo(p[b][0]*w,p[b][1]*h);ctx.stroke()})}
+if(!$('garment').checked||!shirt||p.length<25)return;
+const ids=[11,12,24,23],q=ids.map(i=>p[i]);if(q.some(v=>!v||v[3]<.15))return;
+// Slightly inset shoulder/hip points to avoid covering the arms and trousers.
+const cx=q.reduce((s,v)=>s+v[0],0)/4,cy=q.reduce((s,v)=>s+v[1],0)/4;
+const scaleW=+$('width').value/100,scaleH=+$('height').value/100;
+const quad=q.map((v,i)=>({x:(cx+(v[0]-cx)*scaleW)*w,y:(cy+(v[1]-cy)*scaleH)*h}));
+const inset=0.035;quad.forEach(v=>{v.x=cx*w+(v.x-cx*w)*(1-inset);v.y=cy*h+(v.y-cy*h)*(1-inset)});
+ctx.save();ctx.globalAlpha=+$('opacity').value/100;ctx.beginPath();ctx.moveTo(quad[0].x,quad[0].y);quad.slice(1).forEach(v=>ctx.lineTo(v.x,v.y));ctx.closePath();ctx.clip();
+const sw=shirt.naturalWidth,sh=shirt.naturalHeight;
+function tri(s0,s1,s2,d0,d1,d2){const den=s0.x*(s1.y-s2.y)+s1.x*(s2.y-s0.y)+s2.x*(s0.y-s1.y);if(Math.abs(den)<.001)return;const a=(d0.x*(s1.y-s2.y)+d1.x*(s2.y-s0.y)+d2.x*(s0.y-s1.y))/den;const c=(d0.y*(s1.y-s2.y)+d1.y*(s2.y-s0.y)+d2.y*(s0.y-s1.y))/den;const b=(d0.x*(s2.x-s1.x)+d1.x*(s0.x-s2.x)+d2.x*(s1.x-s0.x))/den;const d=(d0.y*(s2.x-s1.x)+d1.y*(s0.x-s2.x)+d2.y*(s1.x-s0.x))/den;const e=(d0.x*(s1.x*s2.y-s2.x*s1.y)+d1.x*(s2.x*s0.y-s0.x*s2.y)+d2.x*(s0.x*s1.y-s1.x*s0.y))/den;const f0=(d0.y*(s1.x*s2.y-s2.x*s1.y)+d1.y*(s2.x*s0.y-s0.x*s2.y)+d2.y*(s0.x*s1.y-s1.x*s0.y))/den;ctx.save();ctx.transform(a,b,c,d,e,f0);ctx.drawImage(shirt,0,0);ctx.restore()}
+const src=[{x:0,y:0},{x:sw,y:0},{x:sw,y:sh},{x:0,y:sh}];tri(src[0],src[1],src[2],quad[0],quad[1],quad[2]);tri(src[0],src[2],src[3],quad[0],quad[2],quad[3]);ctx.restore()
+}
+window.addEventListener('beforeunload',()=>{URL.revokeObjectURL(videoUrl);URL.revokeObjectURL(shirtUrl)});
+</script></body></html>
