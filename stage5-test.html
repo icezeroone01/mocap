@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#10131b">
+<title>Pocket Mocap — Stage 5 Person Tracking</title>
+<style>
+:root{color-scheme:dark;--bg:#10131b;--panel:#1a2130;--line:#303b50;--text:#eef3fb;--muted:#aebbd0;--accent:#55b8ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,sans-serif}
+header{padding:16px;background:#202638;text-align:center}h1{font-size:20px;margin:0 0 4px}header p{margin:0;color:var(--muted)}
+main{max-width:1000px;margin:auto;padding:14px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}button,.filelabel,select{min-height:42px;padding:8px 12px;border-radius:8px;border:1px solid #42516b;background:#263249;color:#fff;font:inherit}
+button,.filelabel{cursor:pointer}button:disabled{opacity:.45;cursor:not-allowed}input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+#status{white-space:pre-wrap;overflow-wrap:anywhere;color:#9ee7b2;min-height:40px;margin:8px 0 0}.small{font-size:13px;color:var(--muted)}
+#stage{position:relative;background:#07090e;border-radius:10px;overflow:hidden;max-height:72vh}
+video{display:block;width:100%;max-height:72vh;object-fit:contain}
+#overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+input[type=range]{width:100%;accent-color:var(--accent)}.metric{font-variant-numeric:tabular-nums}
+.check{display:flex;gap:6px;align-items:center}.check input{accent-color:var(--accent)}
+#timeline{width:100%}
+@media(min-width:760px){main{padding:18px}.twocol{display:grid;grid-template-columns:1fr 1fr;gap:12px}}
+</style>
+<script type="importmap">{"imports":{"@mediapipe/tasks-vision":"https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm"}}</script>
+</head>
+<body>
+<header><h1>Pocket Mocap — Stage 5</h1><p>Track the real person in the reference video · pose + person mask</p></header>
+<main>
+<section class="panel">
+ <div class="row">
+  <label class="filelabel" for="file">Choose reference MP4</label><input id="file" type="file" accept="video/mp4,video/*">
+  <label class="small">Pose model <select id="model"><option value="lite">Lite · faster</option><option value="full" selected>Full · balanced</option><option value="heavy">Heavy · slower</option></select></label>
+  <label class="small">Samples/s <select id="fps"><option>5</option><option selected>10</option><option>15</option><option>24</option></select></label>
+  <button id="run" disabled>Analyze clip</button><button id="stop" disabled>Stop</button><button id="export" disabled>Export tracking JSON</button>
+ </div>
+ <div id="status">Choose the reference video. Processing runs locally in this browser; the video is not uploaded.</div>
+ <div class="small metric" id="stats">No clip loaded.</div>
+</section>
+<section id="stage"><video id="video" controls playsinline muted></video><canvas id="overlay"></canvas></section>
+<section class="panel">
+ <div class="row">
+  <label class="check"><input id="pose" type="checkbox" checked> Pose skeleton</label>
+  <label class="check"><input id="mask" type="checkbox" checked> Person mask overlay</label>
+  <label class="check"><input id="only" type="checkbox"> Mask only</label>
+  <label class="check"><input id="points" type="checkbox" checked> Landmark points</label>
+ </div>
+ <label class="small" for="confidence">Landmark visibility threshold: <span id="confval">0.50</span></label>
+ <input id="confidence" type="range" min=".1" max=".9" step=".05" value=".5">
+ <input id="timeline" type="range" min="0" max="0" value="0" step="1" disabled>
+ <div class="row small metric"><span id="frameinfo">Frame —</span><span id="quality">Tracking quality —</span></div>
+</section>
+<section class="panel small">
+ <b>What Stage 5 checks</b>
+ <p>Yellow/cyan lines show pose landmarks. The translucent blue area is the estimated person silhouette, not a clothing mask. This stage verifies the person boundary and motion before we attempt garment replacement. The hanger-only opening may correctly have no person detection.</p>
+ <p>Export includes frame timestamps, normalized pose landmarks, confidence values, and compact person-mask samples. Keep Stages 1–4 unchanged.</p>
+</section>
+</main>
+<script type="module">
+import {FilesetResolver,PoseLandmarker,ImageSegmenter} from '@mediapipe/tasks-vision';
+const $=id=>document.getElementById(id),video=$('video'),canvas=$('overlay'),ctx=canvas.getContext('2d',{willReadFrequently:true});
+const CDN='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
+const POSE='https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_';
+const SEG='https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter_landscape/float16/1/selfie_segmenter_landscape.tflite';
+const NAMES=('nose left_eye_inner left_eye left_eye_outer right_eye_inner right_eye right_eye_outer left_ear right_ear mouth_left mouth_right left_shoulder right_shoulder left_elbow right_elbow left_wrist right_wrist left_pinky right_pinky left_index right_index left_thumb right_thumb left_hip right_hip left_knee right_knee left_ankle right_ankle left_heel right_heel left_foot_index').split(' ');
+const LINKS=[[11,12],[11,13],[13,15],[15,17],[15,19],[15,21],[12,14],[14,16],[16,18],[16,20],[16,22],[11,23],[12,24],[23,24],[23,25],[25,27],[27,29],[27,31],[29,31],[24,26],[26,28],[28,30],[28,32],[30,32],[11,0],[12,0],[0,1],[1,2],[2,3],[0,4],[4,5],[5,6],[6,8],[3,7]];
+let poseTask=null,segmenter=null,frames=[],busy=false,cancel=false,fileName='',videoUrl='',lastFrame=-1,maskPixels=null,maskW=0,maskH=0;
+const say=s=>$('status').textContent=s;
+function fitCanvas(){if(!video.videoWidth)return;canvas.width=video.videoWidth;canvas.height=video.videoHeight;canvas.style.aspectRatio=video.videoWidth+'/'+video.videoHeight;drawCurrent()}
+$('file').onchange=e=>{const f=e.target.files?.[0];if(!f)return;fileName=f.name;frames=[];$('export').disabled=true;$('run').disabled=true;$('timeline').disabled=true;URL.revokeObjectURL(videoUrl);videoUrl=URL.createObjectURL(f);video.src=videoUrl;$('stats').textContent='Loading '+f.name+'…';say('Loading video metadata…')};
+video.onloadedmetadata=()=>{fitCanvas();$('run').disabled=false;$('stats').textContent=video.duration.toFixed(2)+' s · '+video.videoWidth+'×'+video.videoHeight+' · '+Math.round(video.duration*10)+' approximate samples at 10 FPS';say('Ready. Press Analyze clip.');};
+video.onresize=fitCanvas;
+function encodeRLE(values){const out=[];if(!values.length)return out;let v=values[0]>=1?1:0,n=0;for(const x of values){const b=x>=1?1:0;if(b===v&&n<65535)n++;else{out.push(v,n);v=b;n=1}}out.push(v,n);return out}
+function drawFrame(f){ctx.clearRect(0,0,canvas.width,canvas.height);if(!f)return;const w=canvas.width,h=canvas.height;
+ if($('only').checked){ctx.fillStyle='#05070b';ctx.fillRect(0,0,w,h)}
+ if($('mask').checked&&f.maskRLE&&f.maskSize){const [mw,mh]=f.maskSize,arr=new Uint8ClampedArray(mw*mh*4);let k=0;for(let i=0;i<f.maskRLE.length;i+=2){const val=f.maskRLE[i],n=f.maskRLE[i+1];for(let j=0;j<n&&k<mw*mh;j++,k++){const q=k*4;arr[q]=40;arr[q+1]=160;arr[q+2]=255;arr[q+3]=val?105:0}}const off=document.createElement('canvas');off.width=mw;off.height=mh;off.getContext('2d').putImageData(new ImageData(arr,mw,mh),0,0);ctx.imageSmoothingEnabled=true;ctx.drawImage(off,0,0,w,h)}
+ if($('pose').checked&&f.landmarks?.length){const p=f.landmarks,th=+$('confidence').value;ctx.lineWidth=Math.max(2,w/450);ctx.strokeStyle='#ffd84a';for(const [a,b] of LINKS){if((p[a]?.[3]??0)<th||(p[b]?.[3]??0)<th)continue;ctx.beginPath();ctx.moveTo(p[a][0]*w,p[a][1]*h);ctx.lineTo(p[b][0]*w,p[b][1]*h);ctx.stroke()}if($('points').checked)p.forEach((q,i)=>{if(!q||q[3]<th)return;ctx.fillStyle=i<11?'#fff':i%2?'#00e0ff':'#ff66ad';ctx.beginPath();ctx.arc(q[0]*w,q[1]*h,Math.max(2,w/300),0,Math.PI*2);ctx.fill()})}
+ $('frameinfo').textContent=f?'Frame '+(f.frame+1)+' · '+f.timeSec.toFixed(2)+' s':'Frame —';$('quality').textContent=f?'Pose '+f.poseConfidence.toFixed(2)+' · '+(f.personDetected?'person mask':'no person mask'):'Tracking quality —';
+}
+function drawCurrent(){if(!frames.length)return;const i=Math.max(0,Math.min(frames.length-1,Math.round(video.currentTime*(+$('fps').value))));if(frames[i])drawFrame(frames[i])}
+video.addEventListener('timeupdate',drawCurrent);
+for(const id of ['pose','mask','only','points','confidence'])$(id).addEventListener('input',()=>{$('confval').textContent=(+$('confidence').value).toFixed(2);drawCurrent()});
+$('timeline').oninput=()=>{const i=+$('timeline').value;const f=frames[i];if(f){video.currentTime=f.timeSec;drawFrame(f)}};
+async function initTasks(model){
+ const vision=await FilesetResolver.forVisionTasks(CDN);
+ const poseModel=POSE+model+'/float16/1/pose_landmarker_'+model+'.task';
+ poseTask=await PoseLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:poseModel},runningMode:'VIDEO',numPoses:1, minPoseDetectionConfidence:.35,minPosePresenceConfidence:.35,minTrackingConfidence:.35});
+ segmenter=await ImageSegmenter.createFromOptions(vision,{baseOptions:{modelAssetPath:SEG},runningMode:'VIDEO',outputCategoryMask:true,outputConfidenceMasks:false});
+}
+function sampleSegmentation(t){return new Promise((resolve,reject)=>{try{segmenter.segmentForVideo(video,t,r=>{try{const m=r.categoryMask;if(!m){resolve(null);return}const raw=m.getAsUint8Array(),w=m.width,h=m.height;resolve({raw,w,h})}catch(e){reject(e)}})}catch(e){reject(e)}})}
+$('run').onclick=async()=>{
+ if(busy)return;busy=true;cancel=false;frames=[];$('export').disabled=true;$('run').disabled=true;$('file').disabled=true;$('stop').disabled=false;$('timeline').disabled=true;
+ try{
+  say('Loading MediaPipe pose and person-segmentation models…');await initTasks($('model').value);
+  const fps=+$('fps').value,total=Math.max(1,Math.floor(video.duration*fps)),step=1/fps;video.pause();$('timeline').max=total-1;
+  for(let i=0;i<total&&!cancel;i++){
+   const t=Math.min(i*step,Math.max(0,video.duration-.02));video.currentTime=t;
+   await new Promise((resolve,reject)=>{if(Math.abs(video.currentTime-t)<.001&&!video.seeking)return resolve();const timer=setTimeout(()=>reject(Error('Video seek timed out at '+t.toFixed(2)+'s')),12000);video.addEventListener('seeked',()=>{clearTimeout(timer);resolve()},{once:true})});
+   const stamp=Math.round(t*1000)+i+1,pr=poseTask.detectForVideo(video,stamp),sr=await sampleSegmentation(stamp);
+   const lm=pr.landmarks?.[0]||[],world=pr.worldLandmarks?.[0]||[],packed=lm.map((p,j)=>[+p.x.toFixed(5),+p.y.toFixed(5),+p.z.toFixed(5),+(p.visibility??0).toFixed(4)]);
+   const vis=packed.filter(p=>p[3]>=.5).length,mask=sr?Array.from(sr.raw):[],person=mask.some(v=>v>0);
+   const f={frame:i,timeSec:+t.toFixed(4),detected:lm.length>0,poseConfidence:+(vis/33).toFixed(3),visibleLandmarks:vis,landmarks:packed,worldLandmarks:world.map(p=>[+p.x.toFixed(5),+p.y.toFixed(5),+p.z.toFixed(5),+(p.visibility??0).toFixed(4)]),personDetected:person,maskSize:sr?[sr.w,sr.h]:null,maskRLE:sr?encodeRLE(mask):null};
+   frames.push(f);drawFrame(f);$('timeline').value=i;$('timeline').disabled=false;
+   $('stats').textContent='Processed '+(i+1)+'/'+total+' · pose found '+frames.filter(x=>x.detected).length+' · person mask '+frames.filter(x=>x.personDetected).length;
+   say('Analyzing frame '+(i+1)+' of '+total+' ('+t.toFixed(2)+' s)…');await new Promise(requestAnimationFrame);
+  }
+  $('export').disabled=!frames.length;$('timeline').max=Math.max(0,frames.length-1);$('timeline').disabled=!frames.length;
+  say((cancel?'Stopped early. ':'Analysis complete. ')+frames.length+' frames analyzed. Scrub the timeline to inspect the person boundary and pose.');
+ }catch(e){say('Stage 5 failed: '+(e?.message||e)+'\nCheck internet access for MediaPipe model downloads, then reload and retry.')}
+ finally{poseTask?.close();segmenter?.close();poseTask=segmenter=null;busy=false;$('run').disabled=false;$('file').disabled=false;$('stop').disabled=true}
+};
+$('stop').onclick=()=>{cancel=true;$('stop').disabled=true;say('Stopping after the current frame…')};
+$('export').onclick=()=>{const data={format:'pocket-mocap-stage5-tracking',version:1,source:{file:fileName,width:video.videoWidth,height:video.videoHeight,durationSec:video.duration},sampling:{fps:+$('fps').value,frames:frames.length},models:{pose:'MediaPipe Pose Landmarker '+$('model').value,segmentation:'MediaPipe Selfie Segmenter Landscape'},maskEncoding:'binary person/background category mask, row-major RLE pairs [value,count]; maskSize is [width,height]. This is a person silhouette, not a garment mask.',landmarkNames:NAMES,frames};const blob=new Blob([JSON.stringify(data)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=fileName.replace(/\.[^.]+$/,'')+'-stage5-tracking.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),10000)};
+window.addEventListener('beforeunload',()=>URL.revokeObjectURL(videoUrl));
+</script>
+</body></html>
