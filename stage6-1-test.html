@@ -29,6 +29,7 @@ video{width:100%;max-height:320px;background:#000;margin-top:8px}
 <h2>1. Source video</h2>
 <label for="videoFile">Choose the original video</label><input id="videoFile" type="file" accept="video/*">
 <video id="videoPreview" controls playsinline hidden></video>
+<video id="outputPreview" controls playsinline hidden></video>
 <div id="videoInfo" class="hint">Choose a short test clip first. Keep the original video private until you decide to upload it to a cloud service.</div>
 </section>
 
@@ -125,10 +126,13 @@ $('run').addEventListener('click',async()=>{
   setStatus('Submitting job…');
   const result=await client.predict('/tryon',{video,front_garment:front,side_garment:side,back_garment:back,motion_json:motion,preferred_view:$('view').value});
   const out=result?.data?.[0];
-  if(typeof out==='string'&&/^https?:/.test(out)){
-    const a=document.createElement('a');a.href=out;a.target='_blank';a.rel='noopener';a.textContent='Open processed video';a.style.color='#9fc2ff';
-    $('status').replaceChildren(document.createTextNode('Worker returned a result: '),a);
-  }else setStatus('Worker responded, but its output did not match the expected video URL. Check the Space API output.');
+  const outputUrl=typeof out==='string'?out:(out?.url||out?.video?.url||null);
+  if(outputUrl&&/^https?:\\/\\//i.test(outputUrl)){
+    $('outputPreview').src=outputUrl;
+    $('outputPreview').hidden=false;
+    const a=document.createElement('a');a.href=outputUrl;a.target='_blank';a.rel='noopener';a.textContent='Open processed video';a.style.color='#9fc2ff';
+    $('status').replaceChildren(document.createTextNode('Worker returned a video. Preview below or '),a);
+  }else setStatus('Worker responded, but no accessible video URL was returned. Check the Space API output type (Gradio Video).');
  }catch(e){
   setStatus('Cloud worker unavailable or API mismatch: '+(e.message||e)+'. No replacement was generated. Check that the Space exposes a Gradio API named /tryon with the documented inputs.');
  }finally{validate();}
