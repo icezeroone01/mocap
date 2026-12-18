@@ -62,3 +62,24 @@ A Space must be created and its worker code, model dependencies and checkpoints 
 ## Privacy
 
 When processing is connected, the selected video, garment images and optional motion JSON are uploaded to the configured cloud worker. Only upload footage you have permission to process. Keep the worker private or access-controlled if the footage should not be public. The Stage 6.1 page currently asks for explicit consent before attempting the upload.
+
+
+## Compatibility gate discovered during implementation (important)
+
+The official SwiftTry repository is a research codebase, not a drop-in Gradio Space. Its published requirements pin PyTorch 2.0.1 and Gradio 3.41.2, among other older dependencies. Current Hugging Face ZeroGPU documentation specifies Gradio 4+ and supported PyTorch 2.8+ releases. Therefore, installing the published SwiftTry requirements unchanged on a current ZeroGPU Space is incompatible and must not be presented as a working deployment.
+
+SwiftTry's inference expects five prepared data streams: original video, masked video, mask video, DWPose video, and a garment image. It also requires multiple large checkpoints: Stable Diffusion 1.5, VAE, image encoder, DWPose models, and four SwiftTry-specific weights. The repository documents preprocessing and inference separately. The current Pocket Mocap Stage 5 output is not a substitute for these inputs: it contains pose landmarks and a whole-person segmentation RLE, not SwiftTry's garment-region mask, masked video, or DWPose pose-video format.
+
+The Stage 6.1 browser page's `/tryon` request is an agreed future adapter interface, not a compatible endpoint already provided by upstream SwiftTry. A real worker still needs:
+1. a tested dependency port to a ZeroGPU-supported PyTorch/Gradio stack, or a different compatible inference backend;
+2. preprocessing that creates the exact model-specific masked video, garment mask, and DWPose sequence;
+3. a worker adapter that calls the actual model and returns an MP4;
+4. end-to-end testing on a short clip, including arms/hands occlusion and frame flicker.
+
+**Do not deploy the upstream requirements.txt unchanged, and do not upload personal footage to an unverified third-party demo.** Until the compatibility and preprocessing gates are passed, Stage 6.1 is a committed Android front end and architecture package—not a functioning AI replacement service.
+
+## Current authoritative references
+
+- SwiftTry source and setup: https://github.com/VinAIResearch/SwiftTry
+- SwiftTry model weights: https://huggingface.co/NMHung/SwiftTry
+- ZeroGPU compatibility, supported framework versions and quotas: https://huggingface.co/docs/hub/spaces-zerogpu
